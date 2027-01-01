@@ -2,10 +2,12 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "project": ["src/**/*.ts", "*.mjs", "*.mts", "tests/e2e/**/*.ts", "tests/e2e/**/*.mts"],
   "entry": ["tests/e2e/**/*.e2e.ts"],
+  // Loading the WDIO configs would fetch the Obsidian version list during static checks.
+  "webdriver-io": false,
   "ignoreDependencies": [
     // wdio services/frameworks/drivers referenced by plugin-name string in the wdio
     // configs (`services: ['obsidian', ['appium', ...]]`, `framework: 'mocha'`), not
-    // by import — knip can't trace those.
+    // by import — list these explicitly while the WDIO plugin is disabled.
     "@wdio/appium-service",
     "@wdio/local-runner",
     "@wdio/mocha-framework",

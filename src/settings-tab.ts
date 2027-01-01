@@ -609,7 +609,7 @@ export class LocalFontsSettingTab extends PluginSettingTab {
     if (skipped.length > 0) {
       section.createEl('p', {
         cls: 'local-fonts-warning',
-        text: `Skipped ${String(skipped.length)} file(s) that could not be read: ${skipped.join(', ')}`,
+        text: `Could not read ${skipped.join(', ')}. Previously scanned fonts may still appear below.`,
       });
     }
 

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFixture } from '../../tests/fixtures.js';
 import type * as MetadataModule from './metadata.js';
-import { listStamps, scanFolder, type FontAdapter } from './scanner.js';
+import { collectFiles, scanFolder, type FontAdapter } from './scanner.js';
 
 function fakeAdapter(tree: Record<string, { files: string[]; folders: string[] }>): FontAdapter {
   return {
@@ -176,7 +176,7 @@ describe('scanFolder', () => {
   });
 });
 
-describe('listStamps', () => {
+describe('collectFiles', () => {
   it('returns paths, sizes and mtimes without reading any font bytes', async () => {
     const adapter = fakeAdapter({
       '.fonts': { files: ['.fonts/probe-sans-400.ttf'], folders: [] },
@@ -187,9 +187,16 @@ describe('listStamps', () => {
       return readFixture('probe-sans/probe-sans-400.ttf');
     };
 
-    const stamps = await listStamps(adapter, '.fonts');
+    const stamps = await collectFiles(adapter, '.fonts');
 
-    expect(stamps).toStrictEqual([{ path: '.fonts/probe-sans-400.ttf', size: 1234, mtime: 42 }]);
+    expect(stamps).toStrictEqual([
+      {
+        path: '.fonts/probe-sans-400.ttf',
+        size: 1234,
+        mtime: 42,
+        siblings: ['.fonts/probe-sans-400.ttf'],
+      },
+    ]);
     expect(reads).toBe(0);
   });
 });

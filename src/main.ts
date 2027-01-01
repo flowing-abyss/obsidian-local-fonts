@@ -1,9 +1,15 @@
 import { Notice, Platform, Plugin, requireApiVersion } from 'obsidian';
-import { buildCache, groupIntoFamilies, isCacheStale, sameCacheMetadata } from './fonts/catalog.js';
+import {
+  buildCache,
+  groupIntoFamilies,
+  isCacheStale,
+  sameCacheMetadata,
+  unavailableFaces,
+} from './fonts/catalog.js';
 import { buildCss } from './fonts/css.js';
 import { DeviceFontCache } from './fonts/device-cache.js';
 import type { Engine } from './fonts/platform.js';
-import { listStamps, type FontAdapter } from './fonts/scanner.js';
+import { collectFiles, type FontAdapter } from './fonts/scanner.js';
 import { selectFaces } from './fonts/select.js';
 import type { FaceRecord, FontCache } from './fonts/types.js';
 import { LocalFontsSettingTab } from './settings-tab.js';
@@ -37,6 +43,8 @@ const SHEET_MARKER_VALUE = '1';
 const STYLE_ELEMENT_TIMEOUT_MS = 10_000;
 
 const DEVICE_STAMPS_KEY = 'local-fonts:verified-stamps:v1';
+
+type ScanMode = 'force' | 'incremental' | 'if-stale';
 
 /**
  * Locates the `<style>` element Obsidian created for this plugin's styles.css, by
@@ -115,7 +123,7 @@ export default class LocalFontsPlugin extends Plugin {
   private textObserver: MutationObserver | null = null;
   /** Tail of the scan queue; see `queueScan`. */
   private scanQueue: Promise<void> = Promise.resolve();
-  /** Paths dropped by the most recent scan, surfaced by the settings tab. */
+  /** Paths that could not be checked during the most recent scan. */
   private skipped: string[] = [];
   /** Message from the most recent failed scan, surfaced by the settings tab. */
   private scanError: string | null = null;
@@ -176,7 +184,7 @@ export default class LocalFontsPlugin extends Plugin {
     // in place: restore styles.css to exactly what it shipped as, generated rules gone.
     // Only when the element still holds this plugin's own output, though — if styles.css
     // was reloaded from disk since the last apply, its new text is not ours to revert.
-    if (this.styleEl !== null && this.styleEl.textContent === this.written) {
+    if (this.styleEl?.textContent === this.written) {
       this.styleEl.textContent = this.baseCss;
     }
     this.textObserver?.disconnect();
@@ -196,7 +204,7 @@ export default class LocalFontsPlugin extends Plugin {
     return groupIntoFamilies(this.settings.cache?.faces ?? []);
   }
 
-  /** Files dropped by the most recent scan because they could not be read or parsed. */
+  /** Files or subfolders that could not be checked during the most recent scan. */
   skippedFiles(): readonly string[] {
     return this.skipped;
   }
@@ -389,7 +397,7 @@ export default class LocalFontsPlugin extends Plugin {
    * full parse of the folder, so it stays behind an explicit user action.
    */
   async rescan(options: { force?: boolean } = {}): Promise<void> {
-    return this.queueScan(() => this.scanNow(options));
+    await this.queueScan(options.force === true ? 'force' : 'incremental');
   }
 
   /**
@@ -406,36 +414,65 @@ export default class LocalFontsPlugin extends Plugin {
    * Serialising here rather than behind another flag in the UI is what makes that true
    * for every caller, including the startup scan, which no UI flag can reach.
    *
-   * A rejected scan must not poison the queue for the next one, hence the swallowed
-   * `catch` on the stored tail — the rejection itself still reaches the caller through
-   * the promise returned to it.
+   * The caller sees the result or error. The queue only waits for completion,
+   * so one failed scan cannot block the next one.
    */
-  private queueScan(work: () => Promise<void>): Promise<void> {
-    // `scanQueue` holds an already-swallowed tail (below), so it never rejects and needs
-    // no rejection handler here — one would be unreachable.
-    const next = this.scanQueue.then(work).catch((error: unknown) => {
-      // Recorded here rather than at each call site, so every way of starting a scan —
-      // startup, opening the settings tab, the Rescan button — surfaces its failure in
-      // the settings tab the same way. console.error alone is invisible to a
-      // non-technical user, and a scan that failed is exactly what someone staring at a
-      // font list that did not change needs told.
-      this.scanError = error instanceof Error ? error.message : String(error);
-      throw error;
-    });
-    this.scanQueue = next.catch(() => undefined);
+  private queueScan(mode: ScanMode): Promise<boolean> {
+    const next = this.scanQueue
+      .then(() => (this.unloaded ? false : this.scanNow(mode)))
+      .catch((error: unknown) => {
+        // Recorded here rather than at each call site, so every way of starting a scan —
+        // startup, opening the settings tab, the Rescan button — surfaces its failure in
+        // the settings tab the same way. console.error alone is invisible to a
+        // non-technical user, and a scan that failed is exactly what someone staring at a
+        // font list that did not change needs told.
+        this.scanError = error instanceof Error ? error.message : String(error);
+        throw error;
+      });
+    this.scanQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
     return next;
   }
 
-  private async scanNow({ force = false }: { force?: boolean }): Promise<void> {
+  private async scanNow(mode: ScanMode): Promise<boolean> {
+    const { folder } = this.settings;
+    const adapter = this.adapter();
     const skipped: string[] = [];
-    const cache = await buildCache(
-      this.adapter(),
-      this.settings.folder,
-      (path) => {
-        skipped.push(path);
-      },
-      force || this.retryScan ? null : this.deviceCache.forScan(this.settings.cache),
-    );
+    const onSkip = (path: string): void => {
+      skipped.push(path);
+    };
+    const files = await collectFiles(adapter, folder, onSkip);
+    if (this.unloaded || folder !== this.settings.folder) {
+      return false;
+    }
+    const local = this.deviceCache.forScan(this.settings.cache);
+    const retained = unavailableFaces(local, folder, skipped);
+    if (retained === null) {
+      return this.refreshDiagnostics(skipped);
+    }
+    const stamps = retained.length === 0 ? files : [...files, ...retained];
+    const previous = mode === 'force' || this.retryScan ? null : local;
+    if (mode === 'if-stale' && !isCacheStale(previous, folder, stamps)) {
+      return this.refreshDiagnostics(skipped);
+    }
+
+    const cache = await buildCache(adapter, folder, files, { previous, retained, onSkip });
+    skipped.sort((a, b) => a.localeCompare(b));
+    return this.publishScan(cache, skipped, retained.length === 0);
+  }
+
+  private async publishScan(
+    cache: FontCache,
+    skipped: string[],
+    checkedAllKnownFiles: boolean,
+  ): Promise<boolean> {
+    // The folder control can change while a read is pending. Its queued scan
+    // owns the new folder, so never publish the old result under the new path.
+    if (this.unloaded || cache.folder !== this.settings.folder) {
+      return false;
+    }
     this.skipped = skipped;
     this.scanError = null;
     // A scan that finds nothing is more likely a bad folder path (renamed/moved) than an
@@ -447,42 +484,63 @@ export default class LocalFontsPlugin extends Plugin {
     const keptWithoutConfirming =
       cache.faces.length === 0 && (this.settings.cache?.faces.length ?? 0) > 0;
     if (keptWithoutConfirming) {
-      this.unverified = describeUnverifiedCache(this.settings.folder);
+      this.unverified = describeUnverifiedCache(cache.folder);
     } else {
       this.unverified = null;
       await this.acceptCache(cache);
+      // Retained records can still hide changes discovered by a failed forced scan.
+      if (checkedAllKnownFiles) {
+        this.retryScan = false;
+      }
+    }
+    if (cache.folder !== this.settings.folder) {
+      return false;
     }
     this.applyFonts();
+    return true;
+  }
+
+  /** Matching stamps can still mean a folder has returned, or that a stat
+   * failure changed the warning shown alongside otherwise identical files. */
+  private refreshDiagnostics(skipped: string[]): boolean {
+    skipped.sort((a, b) => a.localeCompare(b));
+    const recovered = this.unverified !== null || this.scanError !== null;
+    const changed =
+      recovered ||
+      skipped.length !== this.skipped.length ||
+      skipped.some((path, index) => path !== this.skipped[index]);
+    if (recovered) {
+      this.applyFonts();
+    }
+    this.skipped = skipped;
+    this.scanError = null;
+    this.unverified = null;
+    return changed;
   }
 
   private async acceptCache(cache: FontCache): Promise<void> {
     const previous = this.settings.cache;
     if (!sameCacheMetadata(previous, cache)) {
       this.settings.cache = cache;
-      // Scans may outlive unload. Neither shared nor local storage may be written
-      // by a disabled instance, where it could race a newly enabled instance.
-      if (!this.unloaded) {
-        try {
-          await this.saveSettings();
-        } catch (error) {
-          // A failed save must remain retryable, not look like a persisted cache.
-          this.settings.cache = previous;
-          this.retryScan = true;
-          throw error;
-        }
+      try {
+        await this.saveSettings();
+      } catch (error) {
+        // A failed save must remain retryable, not look like a persisted cache.
+        this.settings.cache = previous;
+        this.retryScan = true;
+        throw error;
       }
     }
     // Preserve shared timestamps and order when metadata is unchanged, including
     // on later settings saves. Only the device cache gets the newly verified times.
-    if (!this.unloaded) {
+    if (!this.unloaded && cache.folder === this.settings.folder) {
       this.deviceCache.remember(this.settings.cache ?? cache, cache);
     }
-    this.retryScan = false;
   }
 
   /**
-   * Rescan only if the folder no longer matches the cache. Returns whether it did, so a
-   * caller that renders the cache (the settings tab) knows when its view went out of date.
+   * Rescan only if the folder no longer matches the cache. Returns whether the
+   * settings tab needs to refresh its catalog or diagnostics.
    *
    * The check itself is a stat sweep and nothing more — 2.8ms across 45 files measured
    * through Obsidian's own adapter on desktop — which is what makes it cheap enough to
@@ -490,25 +548,8 @@ export default class LocalFontsPlugin extends Plugin {
    * same folder is roughly two orders of magnitude more, and only runs when something
    * actually changed.
    */
-  async rescanIfStale(): Promise<boolean> {
-    let rebuilt = false;
-    // Queued as one unit with the scan it may decide to run: checking outside the queue
-    // would compare the folder against a cache another scan is in the middle of
-    // replacing, and could then rebuild from a verdict that was already out of date.
-    await this.queueScan(async () => {
-      // Stamps must come from the folder as it is NOW. Deriving them from the cache would
-      // compare the cache against itself and never detect a change.
-      const stamps = await listStamps(this.adapter(), this.settings.folder);
-      if (
-        !this.retryScan &&
-        !isCacheStale(this.deviceCache.forScan(this.settings.cache), this.settings.folder, stamps)
-      ) {
-        return;
-      }
-      await this.scanNow({});
-      rebuilt = true;
-    });
-    return rebuilt;
+  rescanIfStale(): Promise<boolean> {
+    return this.queueScan('if-stale');
   }
 
   private adapter(): FontAdapter {

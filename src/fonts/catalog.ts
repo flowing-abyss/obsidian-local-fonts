@@ -1,5 +1,26 @@
-import { collectFiles, extractRecords, type FontAdapter, type FoundFile } from './scanner.js';
+import { extractRecords, type FontAdapter, type FoundFile } from './scanner.js';
 import { CACHE_VERSION, type FaceRecord, type FileStamp, type FontCache } from './types.js';
+
+function compatible(cache: FontCache | null, folder: string): cache is FontCache {
+  return cache?.folder === folder && (cache.version as number) === CACHE_VERSION;
+}
+
+/** A failed stat or subfolder listing is not evidence that a font was deleted.
+ * Return null if keeping those records would mix different cache versions.
+ * In that case the upgrade has to wait for a complete scan. */
+export function unavailableFaces(
+  cache: FontCache | null,
+  folder: string,
+  skipped: readonly string[],
+): FaceRecord[] | null {
+  if (skipped.length === 0 || cache?.folder !== folder) {
+    return [];
+  }
+  const retained = cache.faces.filter((face) =>
+    skipped.some((path) => face.path === path || face.path.startsWith(`${path}/`)),
+  );
+  return retained.length === 0 || compatible(cache, folder) ? retained : null;
+}
 
 /**
  * Decide whether the cached scan still describes the folder.
@@ -12,7 +33,7 @@ export function isCacheStale(
   folder: string,
   files: readonly FileStamp[],
 ): boolean {
-  if (cache === null || (cache.version as number) !== CACHE_VERSION || cache.folder !== folder) {
+  if (!compatible(cache, folder)) {
     return true;
   }
   if (cache.faces.length !== files.length) {
@@ -57,16 +78,11 @@ function metadataKey(face: FaceRecord): string {
 }
 
 /**
- * Index `previous`'s faces by path, but only when it describes the same folder —
- * reusing a record from a different folder's cache would be reusing bytes for a
- * path that may not even exist there, or (worse) one that coincidentally does and
- * means something else.
+ * Only reuse records from the current parser and the same folder. A new cache
+ * version can change the meaning of metadata without changing any file stamps.
  */
-function indexPrevious(
-  previous: FontCache | null | undefined,
-  folder: string,
-): Map<string, FaceRecord> {
-  if (previous?.folder !== folder) {
+function indexPrevious(previous: FontCache | null, folder: string): Map<string, FaceRecord> {
+  if (!compatible(previous, folder)) {
     return new Map();
   }
   return new Map(previous.faces.map((face) => [face.path, face]));
@@ -78,10 +94,8 @@ function indexPrevious(
  *
  * A full rescan re-decodes and re-parses every font file, which is the expensive part
  * (measured live: ~500ms and tens of MB of heap across 44 files) — most of that cost
- * is unnecessary when only one file actually changed. This still walks the whole
- * folder (cheap: paths/sizes/mtimes only) so the result's file set and order match
- * what a full scan would produce; it just skips parsing for files whose cached record
- * already matches.
+ * is unnecessary when only one file actually changed. Use the same listing that
+ * triggered the rebuild so a stale check never needs a second folder walk.
  *
  * Platform-neutral, like the cache itself: reuse is decided purely from path/size/
  * mtime, never from anything engine- or OS-dependent, so a record built on one device
@@ -90,10 +104,17 @@ function indexPrevious(
 export async function buildCache(
   adapter: FontAdapter,
   folder: string,
-  onSkip?: (path: string) => void,
-  previous?: FontCache | null,
+  files: readonly FoundFile[],
+  {
+    previous,
+    retained = [],
+    onSkip,
+  }: {
+    previous: FontCache | null;
+    retained?: readonly FaceRecord[];
+    onSkip?: (path: string) => void;
+  },
 ): Promise<FontCache> {
-  const files = await collectFiles(adapter, folder, onSkip);
   const previousByPath = indexPrevious(previous, folder);
 
   const toParse: FoundFile[] = [];
@@ -113,15 +134,13 @@ export async function buildCache(
 
   // Filesystem traversal order differs across devices. Use code-unit path order,
   // independent of locale, so a real catalog change is serialized consistently.
-  const faces = files
-    .map((file) => byPath.get(file.path))
-    .filter((record): record is FaceRecord => record !== undefined)
-    .sort((a, b) => {
-      if (a.path === b.path) {
-        return 0;
-      }
-      return a.path < b.path ? -1 : 1;
-    });
+  const faces = [...byPath.values(), ...retained];
+  faces.sort((a, b) => {
+    if (a.path === b.path) {
+      return 0;
+    }
+    return a.path < b.path ? -1 : 1;
+  });
 
   return { version: CACHE_VERSION, folder, faces };
 }

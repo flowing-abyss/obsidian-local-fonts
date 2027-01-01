@@ -197,7 +197,6 @@ describe('role scenario persistence rollback', () => {
           probe.original = function (path, data, options) {
             probe.original = original;
             return new Promise<void>((resolve, reject) => {
-              // eslint-disable-next-line sonarjs/no-nested-functions -- Self-contained renderer fault injection retains the real adapter operation.
               window.setTimeout(() => {
                 original.call(this, path, data, options).then(resolve, reject);
               }, 500);

@@ -133,8 +133,8 @@ async function check(roles: readonly string[]): Promise<string> {
   return resultText();
 }
 
-async function resultText(): Promise<string> {
-  return browser.executeObsidian(({ app }) => {
+async function resultText(selector = '.local-fonts-check-results'): Promise<string> {
+  return browser.executeObsidian(({ app }, target: string) => {
     const setting = (
       app as unknown as {
         setting: { tabContentContainer?: HTMLElement; activeTab?: { containerEl: HTMLElement } };
@@ -145,8 +145,8 @@ async function resultText(): Promise<string> {
       visible !== undefined && visible.getClientRects().length > 0
         ? visible
         : setting.activeTab?.containerEl;
-    return root?.querySelector('.local-fonts-check-results')?.textContent ?? '';
-  });
+    return root?.querySelector(target)?.textContent ?? '';
+  }, selector);
 }
 
 async function waitForSettingsRefresh(): Promise<void> {
@@ -211,6 +211,29 @@ interface DeferredRoleSave {
 }
 
 describe('visible font diagnostics', () => {
+  it('clears the missing-folder warning on reopening settings after the fonts return', async () => {
+    await withRoleScenario('folder recovery', async () => {
+      // Move the entire folder in the temporary vault to preserve the file stamps.
+      await browser.executeObsidian(({ app }) => app.vault.adapter.rename('.fonts', '.fonts-away'));
+      try {
+        await openRoleSettings();
+        const missing = await resultText('.local-fonts-diagnostics');
+        expect(missing).toContain('No font files were found in .fonts');
+        expect(missing).toContain('Probe Sans');
+        await closeRoleSettings();
+      } finally {
+        await browser.executeObsidian(({ app }) =>
+          app.vault.adapter.rename('.fonts-away', '.fonts'),
+        );
+      }
+
+      await openRoleSettings();
+      const restored = await resultText('.local-fonts-diagnostics');
+      expect(restored).toContain('Probe Sans');
+      expect(restored).not.toContain('No font files were found');
+    });
+  });
+
   it('follows Emoji-only, Text plus Emoji, precedence, and no open text surface', async () => {
     await withRoleScenario('diagnostics roles', async () => {
       await openRoleNote('reading');

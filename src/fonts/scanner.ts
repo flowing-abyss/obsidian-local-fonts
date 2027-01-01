@@ -16,10 +16,7 @@ export interface FontAdapter {
 }
 
 /** One file located by a folder walk, before metadata extraction. */
-export interface FoundFile {
-  path: string;
-  size: number;
-  mtime: number;
+export interface FoundFile extends FileStamp {
   siblings: string[];
 }
 
@@ -71,6 +68,7 @@ function memoizedReader(adapter: FontAdapter): FileReader {
 
 interface CollectContext {
   adapter: FontAdapter;
+  root: string;
   out: FoundFile[];
   visited: Set<string>;
   onSkip?: (path: string) => void;
@@ -88,7 +86,12 @@ async function collect(folder: string, ctx: CollectContext): Promise<void> {
   try {
     listing = await ctx.adapter.list(folder);
   } catch {
-    return; // Missing or unreadable folder is not an error: there are simply no fonts.
+    // The root may not exist yet. A listed subfolder that cannot be opened
+    // makes the walk incomplete, so its cached fonts may still be present.
+    if (folder !== ctx.root) {
+      ctx.onSkip?.(folder);
+    }
+    return;
   }
 
   const fonts = listing.files.filter((file) => formatOf(file) !== null);
@@ -103,7 +106,11 @@ async function collect(folder: string, ctx: CollectContext): Promise<void> {
       ctx.onSkip?.(path);
       return null;
     }
-    return stat === null ? null : { path, size: stat.size, mtime: stat.mtime, siblings: fonts };
+    if (stat === null) {
+      ctx.onSkip?.(path);
+      return null;
+    }
+    return { path, size: stat.size, mtime: stat.mtime, siblings: fonts };
   });
   for (const file of stamped) {
     if (file !== null) {
@@ -119,9 +126,7 @@ async function collect(folder: string, ctx: CollectContext): Promise<void> {
 /**
  * Recursively walk the folder and return every font file found, with its identity
  * (path/size/mtime) and its folder's sibling file list, but without parsing any of
- * them. The shared first step behind both `listStamps` (a staleness check) and
- * `scanFolder` (a full parse) — and behind `catalog.buildCache`'s incremental reuse,
- * which needs the walk but only parses what changed.
+ * them. Each result doubles as a FileStamp for the staleness check.
  */
 export async function collectFiles(
   adapter: FontAdapter,
@@ -131,22 +136,12 @@ export async function collectFiles(
   const found: FoundFile[] = [];
   await collect(folder, {
     adapter,
+    root: folder,
     out: found,
     visited: new Set(),
     ...(onSkip !== undefined && { onSkip }),
   });
   return found;
-}
-
-/**
- * Cheap listing: paths, sizes and mtimes only, no font parsing.
- *
- * Safe to run on startup — used to decide whether the cache is stale without paying
- * for a full scan (which decodes and parses every font file).
- */
-export async function listStamps(adapter: FontAdapter, folder: string): Promise<FileStamp[]> {
-  const found = await collectFiles(adapter, folder);
-  return found.map(({ path, size, mtime }) => ({ path, size, mtime }));
 }
 
 /**

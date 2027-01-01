@@ -671,16 +671,204 @@ describe('LocalFontsPlugin', () => {
     expect(warning).toContain('Sync');
   });
 
-  it('clears the unverified-cache warning once the folder can be read again', async () => {
-    await plugin.app.vault.adapter.writeBinary(
-      'fonts/probe-sans-400.ttf',
-      readFixture('probe-sans/probe-sans-400.ttf'),
+  it('clears the warning when the same files return without reading or saving them again', async () => {
+    const adapter = plugin.app.vault.adapter;
+    await adapter.writeBinary('fonts/probe.ttf', readFixture('probe-sans/probe-sans-400.ttf'));
+    await plugin.onload();
+    await plugin.rescan();
+    const read = vi.spyOn(adapter, 'readBinary');
+    const save = vi.spyOn(plugin, 'saveData');
+    const list = vi.spyOn(adapter, 'list').mockRejectedValue(new Error('Folder unavailable'));
+
+    expect(await plugin.rescanIfStale()).toBe(true);
+    expect(plugin.unverifiedCache()).toContain('fonts');
+    list.mockRestore();
+    expect(await plugin.rescanIfStale()).toBe(true);
+    expect(plugin.unverifiedCache()).toBeNull();
+    expect(await plugin.rescanIfStale()).toBe(false);
+    expect(read).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('walks a changed folder once and only reads the added font', async () => {
+    const adapter = plugin.app.vault.adapter;
+    await adapter.writeBinary('fonts/regular.ttf', readFixture('probe-sans/probe-sans-400.ttf'));
+    await plugin.onload();
+    await plugin.rescan();
+    await adapter.writeBinary('fonts/bold.ttf', readFixture('probe-sans/probe-sans-700italic.ttf'));
+    const list = vi.spyOn(adapter, 'list');
+    const stat = vi.spyOn(adapter, 'stat');
+    const read = vi.spyOn(adapter, 'readBinary');
+
+    expect(await plugin.rescanIfStale()).toBe(true);
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(stat).toHaveBeenCalledTimes(2);
+    expect(read.mock.calls).toStrictEqual([['fonts/bold.ttf']]);
+    expect(plugin.families().get('Probe Sans')).toHaveLength(2);
+  });
+
+  it.each(['stat', 'missing stat', 'list'])(
+    'keeps known faces on a failed %s and accepts a confirmed removal later',
+    async (failure) => {
+      const adapter = plugin.app.vault.adapter;
+      const path = 'fonts/sub/bold.ttf';
+      await adapter.writeBinary('fonts/regular.ttf', readFixture('probe-sans/probe-sans-400.ttf'));
+      await adapter.writeBinary(path, readFixture('probe-sans/probe-sans-700italic.ttf'));
+      await plugin.onload();
+      await plugin.rescan();
+      const before = JSON.stringify(plugin.settings);
+      expect(plugin.settings.cache?.faces).toHaveLength(2);
+      const save = vi.spyOn(plugin, 'saveData');
+      const stat = adapter.stat.bind(adapter);
+      const list = adapter.list.bind(adapter);
+      const statSpy = vi.spyOn(adapter, 'stat').mockImplementation(async (file) => {
+        if (file !== path) return stat(file);
+        if (failure === 'missing stat') return null;
+        throw new Error('EPERM');
+      });
+      const listSpy = vi.spyOn(adapter, 'list').mockImplementation(async (dir) => {
+        if (failure === 'list' && dir === 'fonts/sub') throw new Error('EPERM');
+        return list(dir);
+      });
+
+      expect(await plugin.rescanIfStale()).toBe(true);
+      expect(JSON.stringify(plugin.settings)).toBe(before);
+      expect(plugin.skippedFiles()).toStrictEqual([failure === 'list' ? 'fonts/sub' : path]);
+      expect(await plugin.rescanIfStale()).toBe(false);
+      expect(save).not.toHaveBeenCalled();
+
+      statSpy.mockRestore();
+      listSpy.mockRestore();
+      expect(await plugin.rescanIfStale()).toBe(true);
+      expect(plugin.skippedFiles()).toStrictEqual([]);
+      expect(save).not.toHaveBeenCalled();
+      await adapter.remove(path);
+      expect(await plugin.rescanIfStale()).toBe(true);
+      expect(plugin.settings.cache?.faces).toHaveLength(1);
+      expect(save).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('waits for a known subfolder before replacing an older cache format', async () => {
+    const adapter = plugin.app.vault.adapter;
+    await adapter.writeBinary('fonts/a.ttf', readFixture('probe-sans/probe-sans-400.ttf'));
+    await adapter.writeBinary(
+      'fonts/sub/b.ttf',
+      readFixture('probe-sans/probe-sans-700italic.ttf'),
     );
     await plugin.onload();
-
     await plugin.rescan();
+    const old = { ...plugin.settings.cache, version: 1 };
+    vi.spyOn(plugin, 'loadData').mockResolvedValue({ cache: old });
+    plugin.onunload();
+    await plugin.onload();
+    const save = vi.spyOn(plugin, 'saveData');
+    const list = adapter.list.bind(adapter);
+    const listing = vi.spyOn(adapter, 'list').mockImplementation(async (dir) => {
+      if (dir === 'fonts/sub') throw new Error('EPERM');
+      return list(dir);
+    });
 
+    expect(await plugin.rescanIfStale()).toBe(true);
+    expect(plugin.settings.cache).toStrictEqual(old);
+    expect(plugin.skippedFiles()).toStrictEqual(['fonts/sub']);
+    expect(save).not.toHaveBeenCalled();
+
+    listing.mockRestore();
+    expect(await plugin.rescanIfStale()).toBe(true);
+    expect(plugin.settings.cache?.version).toBe(2);
+    expect(plugin.settings.cache?.faces).toHaveLength(2);
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains a temporarily unreadable font while adding another on forced rescan', async () => {
+    const adapter = plugin.app.vault.adapter;
+    await adapter.writeBinary('fonts/a.ttf', readFixture('probe-sans/probe-sans-400.ttf'));
+    await plugin.onload();
+    await plugin.rescan();
+    await adapter.writeBinary('fonts/b.ttf', readFixture('probe-sans/probe-sans-700italic.ttf'));
+    const stat = adapter.stat.bind(adapter);
+    vi.spyOn(adapter, 'stat').mockImplementation(async (file) =>
+      file === 'fonts/a.ttf' ? null : stat(file),
+    );
+    await plugin.rescan({ force: true });
+
+    expect(plugin.settings.cache?.faces.map((face) => face.weight)).toStrictEqual([400, 700]);
+    expect(plugin.skippedFiles()).toStrictEqual(['fonts/a.ttf']);
+  });
+
+  it('retries failed CSS delivery before clearing the scan error on matching stamps', async () => {
+    const adapter = plugin.app.vault.adapter;
+    await adapter.writeBinary('fonts/a.ttf', readFixture('probe-sans/probe-sans-400.ttf'));
+    await plugin.onload();
+    vi.spyOn(adapter, 'getResourcePath').mockImplementationOnce(() => {
+      throw new Error('Resource unavailable');
+    });
+    await expect(plugin.rescanIfStale()).rejects.toThrow('Resource unavailable');
+    expect(plugin.lastScanFailure()).toBe('Resource unavailable');
+    expect(styleEl.textContent).not.toContain('@font-face');
+    const read = vi.spyOn(adapter, 'readBinary');
+    const save = vi.spyOn(plugin, 'saveData');
+
+    expect(await plugin.rescanIfStale()).toBe(true);
+    expect(styleEl.textContent).toContain('@font-face');
+    expect(plugin.lastScanFailure()).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('discards an in-flight scan if the user switches folders while a font is being read', async () => {
+    const adapter = plugin.app.vault.adapter;
+    await adapter.writeBinary('fonts/probe.ttf', readFixture('probe-sans/probe-sans-400.ttf'));
+    await plugin.onload();
+    const save = vi.spyOn(plugin, 'saveData');
+    vi.spyOn(adapter, 'readBinary').mockImplementationOnce(async () => {
+      plugin.settings.folder = '.other';
+      return readFixture('probe-sans/probe-sans-400.ttf');
+    });
+
+    expect(await plugin.rescanIfStale()).toBe(false);
+    expect(plugin.settings.cache).toBeNull();
+    expect(save).not.toHaveBeenCalled();
     expect(plugin.unverifiedCache()).toBeNull();
+  });
+
+  it('reports newly unreadable files even if the cached files still match', async () => {
+    const adapter = plugin.app.vault.adapter;
+    await plugin.onload();
+    await plugin.rescan();
+    const list = vi
+      .spyOn(adapter, 'list')
+      .mockResolvedValue({ files: ['fonts/bad.ttf'], folders: [] });
+    vi.spyOn(adapter, 'stat').mockRejectedValue(new Error('EPERM'));
+    const apply = vi.spyOn(plugin, 'applyFonts');
+
+    expect(await plugin.rescanIfStale()).toBe(true);
+    expect(plugin.skippedFiles()).toStrictEqual(['fonts/bad.ttf']);
+    expect(await plugin.rescanIfStale()).toBe(false);
+    list.mockResolvedValue({ files: ['fonts/other.ttf'], folders: [] });
+    expect(await plugin.rescanIfStale()).toBe(true);
+    expect(plugin.skippedFiles()).toStrictEqual(['fonts/other.ttf']);
+    list.mockRestore();
+    expect(await plugin.rescanIfStale()).toBe(true);
+    expect(plugin.skippedFiles()).toStrictEqual([]);
+    expect(await plugin.rescanIfStale()).toBe(false);
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it('keeps the settings view when the same errors arrive in a different order', async () => {
+    const adapter = plugin.app.vault.adapter;
+    await plugin.onload();
+    await plugin.rescan();
+    const files = ['fonts/b.ttf', 'fonts/a.ttf'];
+    vi.spyOn(adapter, 'list')
+      .mockResolvedValueOnce({ files, folders: [] })
+      .mockResolvedValueOnce({ files: [...files].reverse(), folders: [] });
+    vi.spyOn(adapter, 'stat').mockResolvedValue(null);
+
+    expect(await plugin.rescanIfStale()).toBe(true);
+    expect(await plugin.rescanIfStale()).toBe(false);
+    expect(plugin.skippedFiles()).toStrictEqual(['fonts/a.ttf', 'fonts/b.ttf']);
   });
 
   it('scans real files end-to-end, grouping the result by family', async () => {
@@ -842,20 +1030,80 @@ describe('LocalFontsPlugin', () => {
     },
   );
 
-  it('does not write settings from a scan that outlived the plugin being disabled', async () => {
+  it('retries a failed forced scan when a skipped file becomes readable again', async () => {
+    const adapter = plugin.app.vault.adapter;
+    const regular = readFixture('probe-sans/probe-sans-400.ttf');
+    await adapter.writeBinary('fonts/a.ttf', regular);
+    await adapter.writeBinary('fonts/b.ttf', regular);
+    const stamp = { type: 'file', ctime: 1, mtime: 1, size: 1 } as const;
+    const stat = vi.spyOn(adapter, 'stat').mockResolvedValue(stamp);
+    await plugin.onload();
+    await plugin.rescan();
+    await adapter.writeBinary('fonts/a.ttf', readFixture('probe-sans/probe-sans-700italic.ttf'));
+    vi.spyOn(plugin, 'saveData').mockRejectedValueOnce(new Error('disk full'));
+    await expect(plugin.rescan({ force: true })).rejects.toThrow('disk full');
+
+    stat.mockImplementation(async (path) => (path === 'fonts/a.ttf' ? null : stamp));
+    await plugin.rescanIfStale();
+    expect(plugin.skippedFiles()).toStrictEqual(['fonts/a.ttf']);
+    stat.mockResolvedValue(stamp);
+    await plugin.rescanIfStale();
+    expect(plugin.settings.cache?.faces.map((face) => face.weight)).toStrictEqual([700, 400]);
+    expect(await plugin.rescanIfStale()).toBe(false);
+  });
+
+  it('stops before reading fonts if the plugin is disabled during the folder walk', async () => {
+    const adapter = plugin.app.vault.adapter;
+    await adapter.writeBinary('fonts/probe.ttf', readFixture('probe-sans/probe-sans-400.ttf'));
+    await plugin.onload();
+    const read = vi.spyOn(adapter, 'readBinary');
+    vi.spyOn(adapter, 'stat').mockImplementationOnce(async () => {
+      plugin.onunload();
+      return { type: 'file', ctime: 1, mtime: 1, size: 1 };
+    });
+
+    expect(await plugin.rescanIfStale()).toBe(false);
+    expect(read).not.toHaveBeenCalled();
+    expect(plugin.settings.cache).toBeNull();
+  });
+
+  it('does not start a queued scan after the plugin is disabled', async () => {
     await plugin.app.vault.adapter.writeBinary(
       'fonts/probe-sans-400.ttf',
       readFixture('probe-sans/probe-sans-400.ttf'),
     );
     await plugin.onload();
     const saveData = vi.spyOn(plugin, 'saveData').mockResolvedValue();
+    const list = vi.spyOn(plugin.app.vault.adapter, 'list');
 
     const scan = plugin.rescan();
     plugin.onunload();
     await scan;
 
+    expect(list).not.toHaveBeenCalled();
     expect(saveData).not.toHaveBeenCalled();
   });
+
+  it.each(['unload', 'folder change'])(
+    'does not save device stamps after a mid-save %s',
+    async (event) => {
+      const adapter = plugin.app.vault.adapter;
+      await adapter.writeBinary('fonts/probe.ttf', readFixture('probe-sans/probe-sans-400.ttf'));
+      await plugin.onload();
+      const remember = vi.spyOn(plugin.app, 'saveLocalStorage');
+      const save = vi.spyOn(plugin, 'saveData').mockImplementationOnce(async () => {
+        if (event === 'unload') {
+          plugin.onunload();
+        } else {
+          plugin.settings.folder = '.other';
+        }
+      });
+
+      await plugin.rescan();
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(remember).not.toHaveBeenCalled();
+    },
+  );
 
   it('reports back whether a stale-check actually rebuilt the cache, so a caller can re-render', async () => {
     await plugin.app.vault.adapter.writeBinary(

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFixture } from '../../tests/fixtures.js';
 import { buildCache, groupIntoFamilies, isCacheStale, sameCacheMetadata } from './catalog.js';
-import type { FontAdapter } from './scanner.js';
+import { collectFiles, type FontAdapter } from './scanner.js';
 import { CACHE_VERSION, type FaceRecord, type FontCache } from './types.js';
 
 function face(overrides: Partial<FaceRecord>): FaceRecord {
@@ -95,6 +95,14 @@ describe('isCacheStale', () => {
 });
 
 describe('buildCache', () => {
+  async function scan(
+    adapter: FontAdapter,
+    folder: string,
+    previous: FontCache | null = null,
+  ): Promise<FontCache> {
+    return buildCache(adapter, folder, await collectFiles(adapter, folder), { previous });
+  }
+
   it('orders records by path regardless of the adapter traversal order', async () => {
     const files = ['.fonts/z.ttf', '.fonts/A.ttf', '.fonts/a.ttf'];
     const adapter: FontAdapter = {
@@ -103,7 +111,7 @@ describe('buildCache', () => {
       readBinary: () => Promise.resolve(readFixture('probe-sans/probe-sans-400.ttf')),
     };
 
-    expect((await buildCache(adapter, '.fonts')).faces.map((record) => record.path)).toStrictEqual([
+    expect((await scan(adapter, '.fonts')).faces.map((record) => record.path)).toStrictEqual([
       '.fonts/A.ttf',
       '.fonts/a.ttf',
       '.fonts/z.ttf',
@@ -129,7 +137,7 @@ describe('buildCache', () => {
         Promise.resolve(readFixture(`probe-sans/${path.slice(path.lastIndexOf('/') + 1)}`)),
     };
 
-    const result = await buildCache(adapter, '.fonts');
+    const result = await scan(adapter, '.fonts');
 
     expect(result.faces).toHaveLength(4);
     const formatsAt400 = result.faces.filter((f) => f.weight === 400).map((f) => f.format);
@@ -173,14 +181,14 @@ describe('buildCache', () => {
 
     it('reuses every unchanged record and parses only the file that changed', async () => {
       const stats = baselineStats();
-      const full = await buildCache(makeAdapter(stats).adapter, '.fonts');
+      const full = await scan(makeAdapter(stats).adapter, '.fonts');
 
       // Touch exactly one file: same path, different size and mtime.
       const touched = '.fonts/probe-sans/probe-sans-400.woff2';
       stats.set(touched, { size: 9999, mtime: 999 });
       const { adapter: incrementalAdapter, reads } = makeAdapter(stats);
 
-      const incremental = await buildCache(incrementalAdapter, '.fonts', undefined, full);
+      const incremental = await scan(incrementalAdapter, '.fonts', full);
 
       // Only the touched file's bytes should have been read for re-parsing.
       expect(reads).toStrictEqual([touched]);
@@ -198,7 +206,7 @@ describe('buildCache', () => {
 
       // The touched record differs (it was actually re-parsed) but otherwise the
       // result matches what a full scan of the same (changed) folder would produce.
-      const rebuiltFull = await buildCache(makeAdapter(stats).adapter, '.fonts');
+      const rebuiltFull = await scan(makeAdapter(stats).adapter, '.fonts');
       expect(incremental.faces.map((f) => f.path)).toStrictEqual(
         rebuiltFull.faces.map((f) => f.path),
       );
@@ -207,7 +215,7 @@ describe('buildCache', () => {
 
     it('drops a record whose file no longer exists', async () => {
       const stats = baselineStats();
-      const full = await buildCache(makeAdapter(stats).adapter, '.fonts');
+      const full = await scan(makeAdapter(stats).adapter, '.fonts');
 
       stats.delete('.fonts/probe-sans/probe-sans-700italic.ttf');
       const removedFiles = files.filter((f) => f !== '.fonts/probe-sans/probe-sans-700italic.ttf');
@@ -218,11 +226,25 @@ describe('buildCache', () => {
           Promise.resolve(readFixture(`probe-sans/${path.slice(path.lastIndexOf('/') + 1)}`)),
       };
 
-      const incremental = await buildCache(adapter, '.fonts', undefined, full);
+      const incremental = await scan(adapter, '.fonts', full);
 
       expect(
         [...incremental.faces].map((f) => f.path).sort((a, b) => a.localeCompare(b)),
       ).toStrictEqual([...removedFiles].sort((a, b) => a.localeCompare(b)));
+    });
+
+    it('reparses files from an older cache version even when all stamps match', async () => {
+      const stats = baselineStats();
+      const current = await scan(makeAdapter(stats).adapter, '.fonts');
+      const old = {
+        ...current,
+        version: CACHE_VERSION - 1,
+        faces: current.faces.map((record) => ({ ...record, family: 'Legacy name' })),
+      } as FontCache;
+      const { adapter, reads } = makeAdapter(stats);
+
+      expect(await scan(adapter, '.fonts', old)).toStrictEqual(current);
+      expect(reads).toStrictEqual(files);
     });
 
     it('does not reuse records from a cache built for a different folder', async () => {
@@ -231,11 +253,11 @@ describe('buildCache', () => {
       const otherFolderCache: FontCache = {
         version: CACHE_VERSION,
         folder: '.other-fonts',
-        faces: (await buildCache(adapter, '.fonts')).faces.map((f) => ({ ...f, path: f.path })),
+        faces: (await scan(adapter, '.fonts')).faces.map((f) => ({ ...f, path: f.path })),
       };
       const { adapter: freshAdapter, reads } = makeAdapter(stats);
 
-      await buildCache(freshAdapter, '.fonts', undefined, otherFolderCache);
+      await scan(freshAdapter, '.fonts', otherFolderCache);
 
       // Every file had to be re-read: nothing from the other folder's cache was reused.
       expect([...reads].sort((a, b) => a.localeCompare(b))).toStrictEqual(
