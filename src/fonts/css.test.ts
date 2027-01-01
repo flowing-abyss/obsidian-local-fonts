@@ -74,6 +74,17 @@ describe('buildCss', () => {
     expect(css).not.toContain('base64');
   });
 
+  it('keeps apostrophes in resource paths inside the CSS URL string', () => {
+    const css = buildCss({
+      faces: [face({ path: ".fonts/Reader's.woff2" })],
+      roles: DEFAULT_SETTINGS.roles,
+      hardOverride: false,
+      resolve,
+    });
+
+    expect(css).toContain("src: url('app://local/vault/.fonts/Reader\\'s.woff2') format('woff2')");
+  });
+
   it('declares weight and style so the browser can pick the right file', () => {
     const css = buildCss({
       faces: [face({ weight: 700, italic: true })],

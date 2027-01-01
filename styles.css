@@ -125,8 +125,7 @@ the user's active theme. Reference: https://docs.obsidian.md/Plugins/User+interf
   overflow-wrap: anywhere;
 }
 
-.local-fonts-diagnostics:empty,
-.local-fonts-diagnostics:has(> .local-fonts-check-results:only-child:empty) {
+.local-fonts-diagnostics:empty {
   display: none;
 }
 

@@ -455,9 +455,10 @@ export class LocalFontsSettingTab extends PluginSettingTab {
     const section = setting.settingEl.createDiv({ cls: 'local-fonts-diagnostics' });
     this.renderWarnings(section);
     if (hasFamilies) {
-      const results = section.createDiv({ cls: 'local-fonts-check-results' });
+      let results: HTMLElement | undefined;
       setting.addButton((button) =>
         button.setButtonText('Check').onClick(() => {
+          results ??= section.createDiv({ cls: 'local-fonts-check-results' });
           this.check(results);
         }),
       );

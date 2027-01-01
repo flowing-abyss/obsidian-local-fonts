@@ -1,11 +1,9 @@
 /**
- * Escape a family name for use inside a single-quoted CSS string. Exported so the
- * settings tab can quote a family the same way when setting a preview element's
- * `font-family` inline (family names are arbitrary text read out of a font binary,
- * not something that can be hardcoded in styles.css).
+ * Quote a family name or resource URL as a CSS string. Both font metadata and
+ * paths returned by the vault adapter can contain literal apostrophes.
  */
-export function quote(family: string): string {
-  const escaped = family
+export function quote(value: string): string {
+  const escaped = value
     .replace(/\\/g, '\\\\')
     .replace(/'/g, "\\'")
     // CSS strings cannot contain literal line breaks or control characters.

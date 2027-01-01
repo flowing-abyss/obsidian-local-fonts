@@ -354,7 +354,16 @@ describe('visible font diagnostics', () => {
         await openRoleSettings();
         try {
           expect(await resultText('select')).toContain('Probe Sans');
-          return await resultText('.local-fonts-diagnostics');
+          const text = await resultText('.local-fonts-diagnostics');
+          const visible = await browser.executeObsidian(({ app }) => {
+            const root = (app as unknown as { setting: { tabContentContainer: HTMLElement } })
+              .setting.tabContentContainer;
+            const section = root.querySelector('.local-fonts-diagnostics');
+            if (section === null) throw new Error('Missing diagnostics section');
+            return section.getClientRects().length > 0;
+          });
+          expect(visible).toBe(text.length > 0);
+          return text;
         } finally {
           // A separate settings window can outlive the call to setting.close().
           await closeRoleSettings();

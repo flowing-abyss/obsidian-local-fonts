@@ -1221,6 +1221,38 @@ describe('LocalFontsSettingTab', () => {
       vi.restoreAllMocks();
     });
 
+    function checkButton(): HTMLButtonElement {
+      const button = Array.from(tab.containerEl.querySelectorAll('button')).find(
+        (item) => item.textContent === 'Check',
+      );
+      if (button === undefined) throw new Error('No Check button');
+      return button;
+    }
+
+    function checkResults(): HTMLElement {
+      const results = tab.containerEl.querySelector<HTMLElement>('.local-fonts-check-results');
+      if (results === null) throw new Error('No results');
+      return results;
+    }
+
+    it('keeps diagnostics empty until Check is clicked and preserves warnings across checks', async () => {
+      plugin.settings.cache = { version: 2, folder: '.fonts', faces: [face('Role Text')] };
+      openTab();
+      expect(tab.containerEl.querySelector('.local-fonts-diagnostics:empty')).not.toBeNull();
+      vi.spyOn(plugin, 'lastScanFailure').mockReturnValue('Folder unavailable');
+      openTab();
+      const section = tab.containerEl.querySelector('.local-fonts-diagnostics');
+      expect(section?.querySelector('.local-fonts-check-results')).toBeNull();
+      const button = checkButton();
+      button.click();
+      await settle();
+      button.click();
+      expect(section?.querySelector('.local-fonts-warning')?.textContent).toContain(
+        'Folder unavailable',
+      );
+      expect(section?.querySelectorAll('.local-fonts-check-results')).toHaveLength(1);
+    });
+
     it('reports loading and requested stacks for Text plus Emoji', async () => {
       plugin.settings.cache = {
         version: 2,
@@ -1242,10 +1274,7 @@ describe('LocalFontsSettingTab', () => {
       const load = vi.fn().mockResolvedValue([{}]);
       Object.defineProperty(document, 'fonts', { configurable: true, value: { load } });
       openTab();
-      const button = Array.from(tab.containerEl.querySelectorAll('button')).find(
-        (item) => item.textContent === 'Check',
-      );
-      button?.click();
+      checkButton().click();
       await vi.waitFor(() => {
         const text = tab.containerEl.querySelector('.local-fonts-check-results')?.textContent ?? '';
         expect(text).toContain('Text: Role Text — Local font loaded');
@@ -1279,9 +1308,7 @@ describe('LocalFontsSettingTab', () => {
         value: { load: vi.fn().mockResolvedValue([{}]) },
       });
       openTab();
-      Array.from(tab.containerEl.querySelectorAll('button'))
-        .find((item) => item.textContent === 'Check')
-        ?.click();
+      checkButton().click();
       await vi.waitFor(() => {
         const text = tab.containerEl.querySelector('.local-fonts-check-results')?.textContent ?? '';
         expect(text).toContain('Text: Role Text — Local font loaded');
@@ -1301,16 +1328,17 @@ describe('LocalFontsSettingTab', () => {
       const view = document.body.createDiv({ cls: 'markdown-preview-view' });
       view.createEl('p', { text: 'Body' }).setCssStyles({ fontFamily: 'Role Text' });
       other.body.appendChild(view);
-      const results = tab.containerEl.querySelector<HTMLElement>('.local-fonts-check-results');
-      if (results === null) throw new Error('No results');
-      other.body.appendChild(results);
+      other.body.appendChild(tab.containerEl);
       const load = vi.fn().mockResolvedValue([{}]);
       Object.defineProperty(other, 'fonts', { configurable: true, value: { load } });
       if (other.defaultView === null) throw new Error('No iframe window');
       vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue({
         length: 1,
       } as DOMRectList);
-      await (tab as unknown as { runCheck(results: HTMLElement): Promise<void> }).runCheck(results);
+      checkButton().click();
+      await settle();
+      const results = checkResults();
+      expect(results.ownerDocument).toBe(other);
       expect(load).toHaveBeenCalledWith("64px 'Role Text'", 'ABCАБя0123');
       expect(results.textContent).toContain(
         'Reading text: Selected font is first in the checked stack',
@@ -1327,8 +1355,6 @@ describe('LocalFontsSettingTab', () => {
       plugin.settings.roles.text = 'Role Text';
       plugin.settings.roles.emoji = 'Role Emoji';
       openTab();
-      const results = tab.containerEl.querySelector<HTMLElement>('.local-fonts-check-results');
-      if (results === null) throw new Error('No results');
       let resolveLoad: (faces: object[]) => void = () => {};
       const load = vi
         .fn()
@@ -1343,14 +1369,13 @@ describe('LocalFontsSettingTab', () => {
         configurable: true,
         value: { load },
       });
-      const pending = (
-        tab as unknown as { runCheck(results: HTMLElement): Promise<void> }
-      ).runCheck(results);
+      checkButton().click();
+      const results = checkResults();
       openTab();
       expect(results.parentElement).not.toBeNull();
       expect(results.isConnected).toBe(false);
       resolveLoad([{}]);
-      await pending;
+      await settle();
       expect(results.textContent).not.toContain('Text:');
       expect(load).toHaveBeenCalledTimes(1);
     });
@@ -1359,11 +1384,7 @@ describe('LocalFontsSettingTab', () => {
       plugin.settings.cache = { version: 2, folder: '.fonts', faces: [face('Role Text')] };
       plugin.settings.roles.text = 'Role Text';
       openTab();
-      const button = Array.from(tab.containerEl.querySelectorAll('button')).find(
-        (item) => item.textContent === 'Check',
-      );
-      const results = tab.containerEl.querySelector<HTMLElement>('.local-fonts-check-results');
-      if (results === null) throw new Error('No results');
+      const button = checkButton();
       let resolveLoad: (faces: object[]) => void = () => {};
       const load = vi.fn().mockImplementation(
         () =>
@@ -1372,8 +1393,9 @@ describe('LocalFontsSettingTab', () => {
           }),
       );
       Object.defineProperty(document, 'fonts', { configurable: true, value: { load } });
-      button?.click();
-      button?.click();
+      button.click();
+      button.click();
+      const results = checkResults();
       expect(load).toHaveBeenCalledTimes(1);
       resolveLoad([{}]);
       await vi.waitFor(() => {
@@ -1381,7 +1403,7 @@ describe('LocalFontsSettingTab', () => {
       });
       expect(results.querySelectorAll('.local-fonts-check-role')).toHaveLength(1);
       await settle();
-      button?.click();
+      button.click();
       resolveLoad([{}]);
       await vi.waitFor(() => {
         expect(results.textContent).toContain('Text: Role Text — Local font loaded');
@@ -1396,9 +1418,7 @@ describe('LocalFontsSettingTab', () => {
       openTab();
       const load = vi.fn().mockResolvedValue([{}]);
       Object.defineProperty(document, 'fonts', { configurable: true, value: { load } });
-      Array.from(tab.containerEl.querySelectorAll('button'))
-        .find((item) => item.textContent === 'Check')
-        ?.click();
+      checkButton().click();
       await vi.waitFor(() => {
         expect(tab.containerEl.querySelector('.local-fonts-check-results')?.textContent).toContain(
           'Emoji: Missing Emoji — Could not verify this font',
