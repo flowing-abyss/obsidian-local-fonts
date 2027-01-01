@@ -32,6 +32,9 @@ if (env['CI']) {
 
 export const config: WebdriverIO.Config = {
   runner: 'local',
+  // The Android emulator runs without a desktop display. Ubuntu's xvfb-run
+  // closes file descriptor 3, which WDIO uses to communicate with its workers.
+  autoXvfb: false,
   framework: 'mocha',
 
   // Resolved relative to this config file's own directory (tests/e2e/), not the cwd

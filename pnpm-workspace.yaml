@@ -20,6 +20,13 @@ overrides:
   # reporters on the runner's version and within our supported Node range.
   'wdio-obsidian-reporter>@wdio/reporter': '9.32.0'
   'wdio-obsidian-reporter>@wdio/spec-reporter': '9.32.0'
+  # Appium pins older HTTP and WebSocket clients. Only replace those pins.
+  'axios@1.20.0': '1.23.0'
+  'ws@8.22.0': '8.23.4'
+  # These security fixes are only available in the next major version.
+  # The Obsidian test service uses tar.create to copy fixtures to Android.
+  'wdio-obsidian-service>tar@7': '8.2.3'
+  'minimatch@10': '11.0.31'
 
 allowBuilds:
   # webdriverio's Firefox/Edge driver managers — Obsidian is Electron/Chromium-only,
