@@ -168,9 +168,7 @@ export async function extractRecords(
         read: memoizedReader(adapter),
       });
     } catch (error) {
-      // extractMetadata is contractually non-throwing, but a single bad file must not
-      // be able to take down the whole scan even if that contract regresses later:
-      // defence in depth, not trust in a neighbouring module's promise.
+      // A file can become unavailable between stat and readBinary.
       console.warn(`[local-fonts] failed to read font metadata, skipping: ${file.path}`, error);
       onSkip?.(file.path);
       return null;

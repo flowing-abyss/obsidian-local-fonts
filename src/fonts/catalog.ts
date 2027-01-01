@@ -107,10 +107,12 @@ export async function buildCache(
   files: readonly FoundFile[],
   {
     previous,
+    shouldRead,
     retained = [],
     onSkip,
   }: {
     previous: FontCache | null;
+    shouldRead?: (path: string) => boolean;
     retained?: readonly FaceRecord[];
     onSkip?: (path: string) => void;
   },
@@ -120,7 +122,7 @@ export async function buildCache(
   const toParse: FoundFile[] = [];
   const byPath = new Map<string, FaceRecord>();
   for (const file of files) {
-    const cached = previousByPath.get(file.path);
+    const cached = shouldRead?.(file.path) === true ? undefined : previousByPath.get(file.path);
     if (cached?.size === file.size && cached.mtime === file.mtime) {
       byPath.set(file.path, cached);
     } else {
@@ -128,7 +130,14 @@ export async function buildCache(
     }
   }
 
-  for (const record of await extractRecords(adapter, toParse, onSkip)) {
+  // Even a forced read may fail after a successful stat. Keep the last
+  // verified record, including its original size and modification time.
+  const failed = (path: string): void => {
+    const cached = previousByPath.get(path);
+    if (cached !== undefined) byPath.set(path, cached);
+    onSkip?.(path);
+  };
+  for (const record of await extractRecords(adapter, toParse, failed)) {
     byPath.set(record.path, record);
   }
 

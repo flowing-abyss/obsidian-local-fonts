@@ -1,4 +1,4 @@
-import type { PluginSettings } from '../settings.js';
+import { fontFolder, type PluginSettings } from '../settings.js';
 
 /**
  * Merges saved plugin data onto the defaults. `roles` is merged one level deeper than
@@ -12,9 +12,14 @@ export function mergeSettings(
   defaults: PluginSettings,
   saved: Partial<PluginSettings> | null | undefined,
 ): PluginSettings {
-  return {
+  const merged = {
     ...defaults,
     ...saved,
+    folder: fontFolder(saved?.folder) ?? defaults.folder,
     roles: { ...defaults.roles, ...saved?.roles },
   };
+  // Older versions could collect fonts across the whole vault for a blank
+  // source. Do not apply those faces while waiting for the first safe scan.
+  if (merged.cache !== null && fontFolder(merged.cache.folder) === null) merged.cache = null;
+  return merged;
 }

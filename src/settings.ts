@@ -16,6 +16,15 @@ export interface PluginSettings {
   cache: FontCache | null;
 }
 
+// The adapter interprets an empty path as the entire vault. A font source
+// must name a folder, including when a previously saved path is restored.
+export function fontFolder(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const folder = value.trim();
+  const parts = folder.split(/[\\/]/);
+  return parts.includes('..') || !parts.some((part) => part !== '' && part !== '.') ? null : folder;
+}
+
 export const DEFAULT_SETTINGS: PluginSettings = {
   folder: 'fonts',
   roles: {

@@ -690,6 +690,96 @@ describe('LocalFontsPlugin', () => {
     expect(save).not.toHaveBeenCalled();
   });
 
+  it.each(['', '   ', '/', '.', './', 'fonts/..'])(
+    'never lists the vault root for saved folder "%s"',
+    async (folder) => {
+      vi.spyOn(plugin, 'loadData').mockResolvedValue({ folder });
+      const list = vi.spyOn(plugin.app.vault.adapter, 'list');
+      await plugin.onload();
+      await plugin.rescanIfStale();
+      expect(plugin.settings.folder).toBe('fonts');
+      expect(list.mock.calls).toStrictEqual([['fonts']]);
+    },
+  );
+
+  it('keeps the existing stylesheet while the folder is missing and reapplies once on recovery', async () => {
+    const adapter = plugin.app.vault.adapter;
+    await adapter.writeBinary('fonts/body.ttf', readFixture('probe-sans/probe-sans-400.ttf'));
+    await plugin.onload();
+    await plugin.rescan();
+    const apply = vi.spyOn(plugin, 'applyFonts');
+    const list = vi.spyOn(adapter, 'list').mockRejectedValue(new Error('offline'));
+    expect(await plugin.rescanIfStale()).toBe(true);
+    expect(await plugin.rescanIfStale()).toBe(false);
+    await plugin.rescan({ force: true });
+    expect(plugin.unverifiedCache()).toContain('fonts');
+    expect(apply).not.toHaveBeenCalled();
+    list.mockRestore();
+    expect(await plugin.rescanIfStale()).toBe(true);
+    expect(await plugin.rescanIfStale()).toBe(false);
+    expect(apply).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])(
+    'preserves verified metadata after a read failure and only retries that file (forced %s)',
+    async (force) => {
+      const adapter = plugin.app.vault.adapter;
+      const path = 'fonts/unrelated-name.ttf';
+      const regular = readFixture('probe-sans/probe-sans-400.ttf');
+      await adapter.writeBinary(path, regular);
+      await adapter.writeBinary('fonts/other.ttf', regular);
+      if (force)
+        vi.spyOn(adapter, 'stat').mockResolvedValue({ type: 'file', ctime: 1, mtime: 1, size: 1 });
+      await plugin.onload();
+      await plugin.rescan();
+      const before = JSON.stringify(plugin.settings);
+      await adapter.writeBinary(path, readFixture('probe-sans/probe-sans-700italic.ttf'));
+      const original = adapter.readBinary.bind(adapter);
+      const read = vi.spyOn(adapter, 'readBinary').mockImplementation(async (file) => {
+        if (file === path) throw new Error('temporarily unavailable');
+        return original(file);
+      });
+      const save = vi.spyOn(plugin, 'saveData');
+      if (force) await plugin.rescan({ force: true });
+      else await plugin.rescanIfStale();
+      expect(plugin.skippedFiles()).toStrictEqual([path]);
+      expect(JSON.stringify(plugin.settings)).toBe(before);
+      expect(save).not.toHaveBeenCalled();
+      read.mockImplementation(original).mockClear();
+      expect(await plugin.rescanIfStale()).toBe(true);
+      expect(read.mock.calls).toStrictEqual([[path]]);
+      expect(plugin.settings.cache?.faces.find((f) => f.path === path)).toMatchObject({
+        family: 'Probe Sans',
+        weight: 700,
+        source: 'name-table',
+      });
+      expect(plugin.skippedFiles()).toStrictEqual([]);
+      expect(await plugin.rescanIfStale()).toBe(false);
+      expect(read).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('keeps other additions while a new font cannot be read, then discovers it on recovery', async () => {
+    const adapter = plugin.app.vault.adapter;
+    const path = 'fonts/extra.woff2';
+    await adapter.writeBinary(path, readFixture('probe-sans/probe-sans-400.woff2'));
+    await adapter.writeBinary('fonts/ok.ttf', readFixture('probe-sans/probe-sans-700italic.ttf'));
+    const original = adapter.readBinary.bind(adapter);
+    const read = vi.spyOn(adapter, 'readBinary').mockImplementation(async (file) => {
+      if (file === path) throw new Error('not available');
+      return original(file);
+    });
+    await plugin.onload();
+    await plugin.rescanIfStale();
+    expect(plugin.skippedFiles()).toStrictEqual([path]);
+    expect(plugin.settings.cache?.faces.map((f) => f.path)).toStrictEqual(['fonts/ok.ttf']);
+    read.mockImplementation(original).mockClear();
+    await plugin.rescanIfStale();
+    expect(read.mock.calls).toStrictEqual([[path]]);
+    expect(plugin.skippedFiles()).toStrictEqual([]);
+    expect(plugin.families().get('Probe Sans')).toHaveLength(2);
+  });
+
   it('walks a changed folder once and only reads the added font', async () => {
     const adapter = plugin.app.vault.adapter;
     await adapter.writeBinary('fonts/regular.ttf', readFixture('probe-sans/probe-sans-400.ttf'));
@@ -779,6 +869,32 @@ describe('LocalFontsPlugin', () => {
     expect(plugin.settings.cache?.version).toBe(2);
     expect(plugin.settings.cache?.faces).toHaveLength(2);
     expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an older catalog intact until every known font is readable during an upgrade', async () => {
+    const adapter = plugin.app.vault.adapter;
+    await adapter.writeBinary('fonts/body.ttf', readFixture('probe-sans/probe-sans-400.ttf'));
+    await plugin.onload();
+    await plugin.rescan();
+    const old = { ...plugin.settings.cache, version: 1 };
+    vi.spyOn(plugin, 'loadData').mockResolvedValue({ cache: old });
+    plugin.onunload();
+    await plugin.onload();
+    await adapter.writeBinary('fonts/new.ttf', readFixture('probe-sans/probe-sans-700italic.ttf'));
+    const original = adapter.readBinary.bind(adapter);
+    const read = vi.spyOn(adapter, 'readBinary').mockImplementation(async (path) => {
+      if (path === 'fonts/body.ttf') throw new Error('offline');
+      return original(path);
+    });
+    const save = vi.spyOn(plugin, 'saveData');
+    await plugin.rescanIfStale();
+    expect(plugin.settings.cache).toStrictEqual(old);
+    expect(plugin.skippedFiles()).toStrictEqual(['fonts/body.ttf']);
+    expect(save).not.toHaveBeenCalled();
+    read.mockRestore();
+    await plugin.rescanIfStale();
+    expect(plugin.settings.cache?.version).toBe(2);
+    expect(plugin.settings.cache?.faces).toHaveLength(2);
   });
 
   it('retains a temporarily unreadable font while adding another on forced rescan', async () => {

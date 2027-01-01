@@ -611,6 +611,25 @@ describe('LocalFontsSettingTab', () => {
     expect(warning?.textContent).toContain('.fonts/broken.ttf');
   });
 
+  it('shows a device storage problem in diagnostics and clears it after a successful save', async () => {
+    vi.spyOn(plugin, 'rescanIfStale').mockResolvedValue(false);
+    const failed = vi.spyOn(plugin.app, 'saveLocalStorage').mockImplementation(() => {
+      throw new Error('quota');
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await plugin.rescan();
+    openTab();
+    expect(tab.containerEl.querySelector('.local-fonts-diagnostics')?.textContent).toContain(
+      'next startup',
+    );
+    failed.mockRestore();
+    await plugin.rescan({ force: true });
+    openTab();
+    expect(tab.containerEl.querySelector('.local-fonts-diagnostics')?.textContent).not.toContain(
+      'next startup',
+    );
+  });
+
   it('surfaces a failed scan', () => {
     vi.spyOn(plugin, 'lastScanFailure').mockReturnValue('disk exploded');
 
@@ -1390,6 +1409,26 @@ describe('LocalFontsSettingTab', () => {
   });
 
   describe('the folder field', () => {
+    it.each(['', '   ', '/', '.', './', 'fonts/..'])(
+      'restores the previous folder for "%s" without scanning or saving',
+      async (value) => {
+        plugin.settings.folder = '.fonts';
+        vi.spyOn(plugin, 'rescanIfStale').mockResolvedValue(false);
+        const scan = vi.spyOn(plugin, 'rescan').mockResolvedValue();
+        const save = vi.spyOn(plugin, 'saveSettings').mockResolvedValue();
+        openTab();
+        const input = tab.containerEl.querySelector('input');
+        if (input === null) throw new Error('missing folder input');
+        input.value = value;
+        input.dispatchEvent(new FocusEvent('blur'));
+        await settle();
+        expect(input.value).toBe('.fonts');
+        expect(plugin.settings.folder).toBe('.fonts');
+        expect(scan).not.toHaveBeenCalled();
+        expect(save).not.toHaveBeenCalled();
+      },
+    );
+
     it('commits and rescans once, on blur, rather than on every keystroke', async () => {
       const rescan = vi.spyOn(plugin, 'rescan').mockResolvedValue();
       // Opening the tab checks the folder on its own now. That check reaches the scan

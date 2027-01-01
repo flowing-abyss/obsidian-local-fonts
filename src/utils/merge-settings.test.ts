@@ -20,6 +20,14 @@ describe('mergeSettings', () => {
     });
   });
 
+  it('discards a legacy cache from a scan of the entire vault', () => {
+    const saved: Partial<PluginSettings> = {
+      folder: '',
+      cache: { version: 2, folder: '', faces: [] },
+    };
+    expect(mergeSettings(DEFAULT_SETTINGS, saved)).toStrictEqual(DEFAULT_SETTINGS);
+  });
+
   it('does not mutate the defaults object', () => {
     mergeSettings(DEFAULT_SETTINGS, { folder: 'custom-folder' });
     expect(DEFAULT_SETTINGS.folder).toBe('fonts');

@@ -69,7 +69,8 @@ ttf, then the smaller file.
 
 ## Settings
 
-**Fonts folder** takes a vault-relative path.
+**Fonts folder** takes a path inside your vault. If you clear the field, the previous
+folder stays selected.
 
 **Text**, **Interface**, **Monospace** and **Headings** each take a family from the fonts
 you have, or leave the theme alone. Assignments are independent: you can choose several
@@ -99,6 +100,9 @@ The **Check** button asks the current device to load each assigned local font, t
 the requested font stacks of representative open views. It reports a load failure, an
 unverified load, and whether another family precedes the selection. It cannot confirm
 which font drew every character; glyph coverage and browser fallback still decide that.
+
+If a font is temporarily unreadable, the plugin keeps its last known details and tries
+again the next time it checks the folder. Diagnostics shows which files need attention.
 
 The **Rescan** button re-reads every file in the folder from scratch. Change detection
 normally compares each file's size and modification time, which is quick enough to run

@@ -25,7 +25,7 @@ import {
 import { findFontSurfaces } from './fonts/surfaces.js';
 import type { FaceRecord, VariableAxis } from './fonts/types.js';
 import type LocalFontsPlugin from './main.js';
-import type { RoleName } from './settings.js';
+import { fontFolder, type RoleName } from './settings.js';
 import { isHiddenPath } from './utils/hidden-path.js';
 
 const ROLES: ReadonlyArray<readonly [RoleName, string, string]> = [
@@ -362,7 +362,8 @@ export class LocalFontsSettingTab extends PluginSettingTab {
       text.setValue(this.plugin.settings.folder);
       input = text.inputEl;
       input.onblur = () => {
-        this.commitFolderChange(input.value.trim()).catch((error: unknown) => {
+        input.value = fontFolder(input.value) ?? this.plugin.settings.folder;
+        this.commitFolderChange(input.value).catch((error: unknown) => {
           console.error('[local-fonts] failed to apply the new fonts folder', error);
           this.showRecordedFailure();
         });
@@ -486,6 +487,12 @@ export class LocalFontsSettingTab extends PluginSettingTab {
       section.createEl('p', {
         cls: 'local-fonts-warning',
         text: "The plugin's own stylesheet was not found in this window, so no local fonts are being applied. Restarting Obsidian usually fixes it; if it does not, please report it.",
+      });
+    }
+    if (this.plugin.deviceCacheUnavailable()) {
+      section.createEl('p', {
+        cls: 'local-fonts-warning',
+        text: 'This device could not store font checks. Fonts still work, but the next startup may scan them again.',
       });
     }
     const unverified = this.plugin.unverifiedCache();

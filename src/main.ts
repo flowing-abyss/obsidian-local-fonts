@@ -1,4 +1,4 @@
-import { Notice, Platform, Plugin, requireApiVersion } from 'obsidian';
+import { Platform, Plugin, requireApiVersion } from 'obsidian';
 import {
   buildCache,
   groupIntoFamilies,
@@ -9,7 +9,7 @@ import {
 import { buildCss } from './fonts/css.js';
 import { DeviceFontCache } from './fonts/device-cache.js';
 import type { Engine } from './fonts/platform.js';
-import { collectFiles, type FontAdapter } from './fonts/scanner.js';
+import { collectFiles, type FontAdapter, type FoundFile } from './fonts/scanner.js';
 import { selectFaces } from './fonts/select.js';
 import type { FaceRecord, FontCache } from './fonts/types.js';
 import { LocalFontsSettingTab } from './settings-tab.js';
@@ -130,6 +130,8 @@ export default class LocalFontsPlugin extends Plugin {
   /** A failed save may follow a forced scan that found changes under identical
    * stamps. Until a retry succeeds, stamp equality cannot justify reusing records. */
   private retryScan = false;
+  /** A failed forced read must be retried even if the file stamps still match. */
+  private retryReads = new Set<string>();
   /** Set when a scan found nothing but a non-empty cache was kept, so the settings tab
    *  can say the list it shows was not confirmed against the folder on this device. */
   private unverified: string | null = null;
@@ -146,9 +148,6 @@ export default class LocalFontsPlugin extends Plugin {
     },
     onError: (error) => {
       console.warn('[local-fonts] could not remember device-local font checks', error);
-      new Notice(
-        'Could not remember font checks on this device. Fonts still load, but the next startup may scan them again.',
-      );
     },
   });
 
@@ -208,6 +207,10 @@ export default class LocalFontsPlugin extends Plugin {
   /** Faces grouped by family, for the settings UI. */
   families(): Map<string, FaceRecord[]> {
     return groupIntoFamilies(this.settings.cache?.faces ?? []);
+  }
+
+  deviceCacheUnavailable(): boolean {
+    return this.deviceCache.storageUnavailable();
   }
 
   /** Files or subfolders that could not be checked during the most recent scan. */
@@ -394,7 +397,7 @@ export default class LocalFontsPlugin extends Plugin {
   /**
    * Rescan the folder and re-apply. Safe to call at any time; never on the startup path.
    *
-   * `force` drops the previous cache instead of reusing the records whose path, size and
+   * `force` bypasses reuse for readable files even when their path, size and
    * mtime are unchanged, so every file is read and parsed again. That is the only way
    * out of the one blind spot the stamp comparison has: a file replaced in place whose
    * replacement happens to match both the old size and the old mtime (which is what
@@ -442,6 +445,10 @@ export default class LocalFontsPlugin extends Plugin {
     return next;
   }
 
+  private isCurrentFolder(folder: string): boolean {
+    return !this.unloaded && folder === this.settings.folder;
+  }
+
   private async scanNow(mode: ScanMode): Promise<boolean> {
     const { folder } = this.settings;
     const adapter = this.adapter();
@@ -450,7 +457,7 @@ export default class LocalFontsPlugin extends Plugin {
       skipped.push(path);
     };
     const files = await collectFiles(adapter, folder, onSkip);
-    if (this.unloaded || folder !== this.settings.folder) {
+    if (!this.isCurrentFolder(folder)) {
       return false;
     }
     const local = this.deviceCache.forScan(this.settings.cache);
@@ -458,29 +465,54 @@ export default class LocalFontsPlugin extends Plugin {
     if (retained === null) {
       return this.refreshDiagnostics(skipped);
     }
-    const stamps = retained.length === 0 ? files : [...files, ...retained];
-    const previous = mode === 'force' || this.retryScan ? null : local;
-    if (mode === 'if-stale' && !isCacheStale(previous, folder, stamps)) {
+    if (mode === 'if-stale' && this.canReuse(local, folder, files, retained)) {
       return this.refreshDiagnostics(skipped);
     }
 
-    const cache = await buildCache(adapter, folder, files, { previous, retained, onSkip });
-    skipped.sort((a, b) => a.localeCompare(b));
-    return this.publishScan(cache, skipped, retained.length === 0);
+    const failed: string[] = [];
+    const cache = await buildCache(adapter, folder, files, {
+      previous: local,
+      retained,
+      shouldRead: (path) => mode === 'force' || this.retryScan || this.retryReads.has(path),
+      onSkip: (path) => {
+        failed.push(path);
+        skipped.push(path);
+      },
+    });
+    return this.publishScan(cache, { skipped, retained, failed });
+  }
+
+  private canReuse(
+    local: FontCache | null,
+    folder: string,
+    files: FoundFile[],
+    retained: FaceRecord[],
+  ): boolean {
+    if (
+      this.retryScan ||
+      (this.retryReads.size > 0 && files.some((file) => this.retryReads.has(file.path)))
+    ) {
+      return false;
+    }
+    const stamps = retained.length === 0 ? files : [...files, ...retained];
+    return !isCacheStale(local, folder, stamps);
   }
 
   private async publishScan(
     cache: FontCache,
-    skipped: string[],
-    checkedAllKnownFiles: boolean,
+    { skipped, retained, failed }: { skipped: string[]; retained: FaceRecord[]; failed: string[] },
   ): Promise<boolean> {
-    // The folder control can change while a read is pending. Its queued scan
-    // owns the new folder, so never publish the old result under the new path.
-    if (this.unloaded || cache.folder !== this.settings.folder) {
-      return false;
+    // A folder change or unload during a read supersedes this result.
+    if (!this.isCurrentFolder(cache.folder)) return false;
+
+    // Do not mix parser versions or drop a known file during a cache upgrade.
+    const shared = this.settings.cache;
+    if (
+      shared?.version !== cache.version &&
+      unavailableFaces(shared, cache.folder, failed) === null
+    ) {
+      return this.refreshDiagnostics(skipped);
     }
-    this.skipped = skipped;
-    this.scanError = null;
     // A scan that finds nothing is more likely a bad folder path (renamed/moved) than an
     // intentionally emptied one, so the last-known-good cache is kept rather than
     // clobbered and the user doesn't lose every font over a typo'd path. Keeping it
@@ -490,29 +522,42 @@ export default class LocalFontsPlugin extends Plugin {
     const keptWithoutConfirming =
       cache.faces.length === 0 && (this.settings.cache?.faces.length ?? 0) > 0;
     if (keptWithoutConfirming) {
-      this.unverified = describeUnverifiedCache(cache.folder);
-    } else {
-      this.unverified = null;
-      await this.acceptCache(cache);
-      // Retained records can still hide changes discovered by a failed forced scan.
-      if (checkedAllKnownFiles) {
-        this.retryScan = false;
-      }
+      return this.refreshDiagnostics(skipped, describeUnverifiedCache(cache.folder));
     }
-    if (cache.folder !== this.settings.folder) {
+    skipped.sort((a, b) => a.localeCompare(b));
+    this.skipped = skipped;
+    this.scanError = null;
+    this.unverified = null;
+    await this.acceptCache(cache);
+    if (!this.isCurrentFolder(cache.folder)) {
       return false;
     }
+    this.updateRetries(retained, failed);
     this.applyFonts();
     return true;
   }
 
+  private updateRetries(retained: readonly FaceRecord[], failed: readonly string[]): void {
+    // Retained records can still hide changes discovered by a failed forced scan.
+    if (retained.length === 0 && failed.length === 0) this.retryScan = false;
+    if (failed.length > 0 || this.retryReads.size > 0) {
+      const pending = new Set(failed);
+      // A file that still cannot be listed or statted has not been retried yet.
+      for (const face of retained) {
+        if (this.retryReads.has(face.path)) pending.add(face.path);
+      }
+      this.retryReads = pending;
+    }
+  }
+
   /** Matching stamps can still mean a folder has returned, or that a stat
    * failure changed the warning shown alongside otherwise identical files. */
-  private refreshDiagnostics(skipped: string[]): boolean {
+  private refreshDiagnostics(skipped: string[], unverified: string | null = null): boolean {
     skipped.sort((a, b) => a.localeCompare(b));
-    const recovered = this.unverified !== null || this.scanError !== null;
+    const recovered = unverified === null && (this.unverified !== null || this.scanError !== null);
     const changed =
-      recovered ||
+      unverified !== this.unverified ||
+      this.scanError !== null ||
       skipped.length !== this.skipped.length ||
       skipped.some((path, index) => path !== this.skipped[index]);
     if (recovered) {
@@ -520,7 +565,7 @@ export default class LocalFontsPlugin extends Plugin {
     }
     this.skipped = skipped;
     this.scanError = null;
-    this.unverified = null;
+    this.unverified = unverified;
     return changed;
   }
 
@@ -539,7 +584,7 @@ export default class LocalFontsPlugin extends Plugin {
     }
     // Preserve shared timestamps and order when metadata is unchanged, including
     // on later settings saves. Only the device cache gets the newly verified times.
-    if (!this.unloaded && cache.folder === this.settings.folder) {
+    if (this.isCurrentFolder(cache.folder)) {
       this.deviceCache.remember(this.settings.cache ?? cache, cache);
     }
   }
