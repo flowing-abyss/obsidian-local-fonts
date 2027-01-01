@@ -201,11 +201,18 @@ describe('native interface derivatives', () => {
           { ...EMPTY_ROLES, interface: 'Role Interface', emoji: 'Role Emoji A' },
           hard,
         );
-        // Obsidian hides phone file headers while inline titles are shown. Exercise its
-        // native alternate title presentation without changing any font rules.
-        const inlineTitle = await browser.executeObsidian(() => {
-          const shown = document.body.hasClass('show-inline-title');
-          document.body.removeClass('show-inline-title');
+        // Inline titles hide the phone header. Obsidian 1.16 also sets this
+        // class on the active pane. Restore only the classes we removed.
+        const inlineTitleRoots = await browser.executeObsidian(() => {
+          const roots = ['body', '.workspace-leaf.mod-active .workspace-leaf-content'];
+          const shown: string[] = [];
+          for (const selector of roots) {
+            const root = document.querySelector(selector);
+            if (root?.hasClass('show-inline-title') === true) {
+              root.removeClass('show-inline-title');
+              shown.push(selector);
+            }
+          }
           return shown;
         });
         try {
@@ -215,9 +222,10 @@ describe('native interface derivatives', () => {
             true,
           );
         } finally {
-          await browser.executeObsidian((_, shown: boolean) => {
-            document.body.toggleClass('show-inline-title', shown);
-          }, inlineTitle);
+          await browser.executeObsidian((_, roots: string[]) => {
+            for (const selector of roots)
+              document.querySelector(selector)?.addClass('show-inline-title');
+          }, inlineTitleRoots);
         }
         await assertSurface('.metadata-input-longtext', 'Role Mono', true);
         await openRoleSettings();
