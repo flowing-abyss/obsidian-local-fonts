@@ -133,8 +133,8 @@ async function check(roles: readonly string[]): Promise<string> {
   return resultText();
 }
 
-async function resultText(): Promise<string> {
-  return browser.executeObsidian(({ app }) => {
+async function resultText(selector = '.local-fonts-check-results'): Promise<string> {
+  return browser.executeObsidian(({ app }, target: string) => {
     const setting = (
       app as unknown as {
         setting: { tabContentContainer?: HTMLElement; activeTab?: { containerEl: HTMLElement } };
@@ -145,8 +145,8 @@ async function resultText(): Promise<string> {
       visible !== undefined && visible.getClientRects().length > 0
         ? visible
         : setting.activeTab?.containerEl;
-    return root?.querySelector('.local-fonts-check-results')?.textContent ?? '';
-  });
+    return root?.querySelector(target)?.textContent ?? '';
+  }, selector);
 }
 
 async function waitForSettingsRefresh(): Promise<void> {
@@ -345,6 +345,80 @@ describe('visible font diagnostics', () => {
         expect(result).not.toContain('Reading text:');
       }
       await assertReadableFallback();
+    });
+  });
+
+  it('clears the missing-folder warning on reopening settings after the fonts return', async () => {
+    await withRoleScenario('folder recovery', async () => {
+      async function readDiagnostics(): Promise<string> {
+        await openRoleSettings();
+        try {
+          expect(await resultText('select')).toContain('Probe Sans');
+          const text = await resultText('.local-fonts-diagnostics');
+          const visible = await browser.executeObsidian(({ app }) => {
+            const root = (app as unknown as { setting: { tabContentContainer: HTMLElement } })
+              .setting.tabContentContainer;
+            const section = root.querySelector('.local-fonts-diagnostics');
+            if (section === null) throw new Error('Missing diagnostics section');
+            return section.getClientRects().length > 0;
+          });
+          expect(visible).toBe(text.length > 0);
+          return text;
+        } finally {
+          // A separate settings window can outlive the call to setting.close().
+          await closeRoleSettings();
+        }
+      }
+
+      // Move the entire folder in the temporary vault to preserve the file stamps.
+      await browser.executeObsidian(({ app }) => app.vault.adapter.rename('.fonts', '.fonts-away'));
+      try {
+        const missing = await readDiagnostics();
+        expect(missing).toContain('No font files were found in .fonts');
+      } finally {
+        await browser.executeObsidian(({ app }) =>
+          app.vault.adapter.rename('.fonts-away', '.fonts'),
+        );
+      }
+
+      const restored = await readDiagnostics();
+      expect(restored).not.toContain('No font files were found');
+    });
+  });
+
+  it('opens the native Font details page and loads a sample only on expansion', async () => {
+    await withRoleScenario('font details', async () => {
+      await openRoleSettings();
+      await browser.executeObsidian(({ app }) => {
+        const root = (app as unknown as { setting: { tabContentContainer: HTMLElement } }).setting
+          .tabContentContainer;
+        if (root.querySelector('.local-fonts-family') !== null)
+          throw new Error('Cards rendered on the main page');
+        const link = Array.from(root.querySelectorAll<HTMLElement>('.setting-item')).find(
+          (row) => row.querySelector('.setting-item-name')?.textContent.trim() === 'Font details',
+        );
+        if (link === undefined) throw new Error('Font details is missing');
+        link.click();
+      });
+      await browser.waitUntil(
+        async () => (await resultText('.local-fonts-families')).includes('Probe Sans'),
+        { timeout: 10000, timeoutMsg: 'Missing font cards on the details page' },
+      );
+      expect(await resultText('.local-fonts-sample')).toBe('');
+      await browser.executeObsidian(({ app }) => {
+        const root = (app as unknown as { setting: { tabContentContainer: HTMLElement } }).setting
+          .tabContentContainer;
+        const family = Array.from(
+          root.querySelectorAll<HTMLElement>('.local-fonts-family-name'),
+        ).find((row) => row.textContent.trim() === 'Probe Sans');
+        if (family === undefined) throw new Error('Probe Sans card is missing');
+        family.click();
+      });
+      await browser.waitUntil(
+        async () => (await resultText('.local-fonts-sample')).includes('0123456789'),
+        { timeout: 10000, timeoutMsg: 'Missing preview after expanding Probe Sans' },
+      );
+      expect(await resultText('.local-fonts-family[open] .local-fonts-faces')).toContain('woff2');
     });
   });
 });

@@ -245,38 +245,23 @@ describe('extractMetadata', () => {
     expect(record).toMatchObject({ path: '.fonts/x/y-400.ttf', size: 4242, mtime: 99 });
   });
 
-  it('never throws when the read callback rejects', async () => {
-    const record = await extractMetadata({
-      path: '.fonts/y/z-400.ttf',
-      size: 1,
-      mtime: 1,
-      siblings: [],
-      read: async () => {
-        throw new Error('boom');
-      },
-    });
-
-    expect(record.source).toBe('filename');
-    expect(record.family).toBe('Z');
-  });
-
-  it('never throws when the read callback rejects for a woff2', async () => {
-    // Exercises the outer try/catch around the raw read in readSfntInfo for the
-    // woff2/woff branch, distinct from the ttf/otf path covered by the previous test.
-    const record = await extractMetadata({
-      path: '.fonts/y/z-400.woff2',
-      size: 1,
-      mtime: 1,
-      siblings: [],
-      read: async () => {
-        throw new Error('boom');
-      },
-    });
-
-    expect(record.source).toBe('filename');
-    expect(record.family).toBe('Z');
-    expect(record.colorFormats).toStrictEqual([]);
-  });
+  it.each(['ttf', 'otf', 'woff', 'woff2'])(
+    'passes a failed %s read back to the scanner instead of guessing a name',
+    async (format) => {
+      const error = new Error('read unavailable');
+      await expect(
+        extractMetadata({
+          path: `.fonts/name-400.${format}`,
+          size: 1,
+          mtime: 1,
+          siblings: [],
+          read: async () => {
+            throw error;
+          },
+        }),
+      ).rejects.toBe(error);
+    },
+  );
 
   it('falls back to the filename when a woff buffer has no wOFF signature', async () => {
     // Exercises decodeWoff1's own catch: a buffer that is too short/wrong-signature to

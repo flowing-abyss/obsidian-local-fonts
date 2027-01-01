@@ -14,6 +14,10 @@ export class DeviceFontCache {
 
   constructor(private readonly storage: DeviceStorage) {}
 
+  storageUnavailable(): boolean {
+    return this.reportedError;
+  }
+
   forScan(shared: FontCache | null): FontCache | null {
     if (shared === null) {
       return null;
@@ -40,6 +44,7 @@ export class DeviceFontCache {
         shared: key,
         stamps: local.faces.map(({ path, size, mtime }) => ({ path, size, mtime })),
       });
+      this.reportedError = false;
     } catch (error) {
       this.report(error);
     }

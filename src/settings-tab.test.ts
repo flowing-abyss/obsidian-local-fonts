@@ -1,58 +1,87 @@
 import {
   Platform,
   Setting,
+  SettingGroup,
   type PluginManifest,
   type SettingDefinitionItem,
-  type SettingGroup,
 } from 'obsidian';
-import { App } from 'obsidian-test-mocks/obsidian';
+import { App, ButtonComponent } from 'obsidian-test-mocks/obsidian';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import LocalFontsPlugin from './main.js';
 import { LocalFontsSettingTab } from './settings-tab.js';
-import type { RoleName } from './settings.js';
-
-/** Reaches a private handler directly — this mock's Dropdown/Toggle components only fire
- *  onChange when their own setValue()/onClick() is called, which the test has no handle
- *  on; the handler itself is what matters, so it's invoked directly rather than faked
- *  through an unrelated DOM event. */
-function asTestable(tab: LocalFontsSettingTab): {
-  commitRoleChange: (role: RoleName, value: string) => Promise<void>;
-  commitHardOverride: (value: boolean) => Promise<void>;
-} {
-  return tab as unknown as {
-    commitRoleChange: (role: RoleName, value: string) => Promise<void>;
-    commitHardOverride: (value: boolean) => Promise<void>;
-  };
-}
-
 const manifest: PluginManifest = {
   id: 'local-fonts',
   name: 'Local Fonts',
   author: 'test',
   version: '0.0.0-test',
-  minAppVersion: '1.0.3',
+  minAppVersion: '1.13.0',
   description: 'Test manifest',
 };
 
 describe('LocalFontsSettingTab', () => {
   let plugin: LocalFontsPlugin;
   let tab: LocalFontsSettingTab;
+  const updated = vi.fn();
 
   beforeEach(async () => {
     const app = App.createConfigured__();
     plugin = new LocalFontsPlugin(app.asOriginalType__(), manifest);
     await plugin.onload();
     tab = new LocalFontsSettingTab(app.asOriginalType__(), plugin);
+    updated.mockClear();
+    vi.spyOn(tab, 'update').mockImplementation(() => {
+      updated();
+      renderRows(definitions());
+    });
   });
 
-  /**
-   * Take the tab down the pre-1.13 `display()` re-render path. The mock's base class
-   * always carries an `update()` method, unlike real Obsidian before 1.13, and its
-   * `update()` does nothing — so a re-render routed through it is invisible to a test
-   * that reads the rendered DOM or counts what the render did.
-   */
-  function withoutUpdateApi(): void {
-    (tab as unknown as { update: (() => void) | undefined }).update = undefined;
+  function definitions(): SettingDefinitionItem[] {
+    return tab
+      .getSettingDefinitions()
+      .flatMap((item) => ('type' in item && item.type === 'group' ? (item.items ?? []) : [item]));
+  }
+
+  function dropdown(key: string): string[] {
+    for (const def of definitions()) {
+      if ('control' in def && def.control.type === 'dropdown' && def.control.key === key) {
+        return Object.keys(def.control.options);
+      }
+    }
+    throw new Error(`Missing dropdown ${key}`);
+  }
+
+  // The mock does not render bound controls or navigate pages. Exercise each
+  // custom row with Obsidian's Setting, and check bound controls by their keys.
+  function renderRows(items: SettingDefinitionItem[]): void {
+    tab.containerEl.empty();
+    const group = new SettingGroup(tab.containerEl);
+    for (const item of items) {
+      if (!('render' in item)) continue;
+      const setting = new Setting(group.listEl).setName(item.name).setDesc(item.desc ?? '');
+      item.render(setting, group);
+      for (const component of setting.components) {
+        if (component instanceof ButtonComponent) {
+          component.buttonEl.onclick = () => {
+            component.simulateClick__();
+          };
+        }
+      }
+    }
+  }
+
+  function openTab(): void {
+    tab.renderTab();
+    renderRows(definitions());
+  }
+
+  function openDetails(): void {
+    for (const def of definitions()) {
+      if ('type' in def && def.type === 'page' && def.name === 'Font details') {
+        renderRows(def.items ?? []);
+        return;
+      }
+    }
+    throw new Error('Missing Font details page');
   }
 
   /**
@@ -76,39 +105,31 @@ describe('LocalFontsSettingTab', () => {
     Platform.isWin = true;
   });
 
-  it('renders exactly seven controls — folder, five roles, hard override', () => {
-    tab.display();
-
-    expect(
-      tab.containerEl.querySelectorAll('.setting-item:not(.setting-item-heading)'),
-    ).toHaveLength(7);
+  it('groups the settings and hides the details page for an empty folder', () => {
+    const groups = tab.getSettingDefinitions();
+    expect(groups.map((group) => ('heading' in group ? group.heading : null))).toStrictEqual([
+      'Font source',
+      'Font assignments',
+      'Diagnostics',
+    ]);
+    const diagnostics = groups[2];
+    expect(diagnostics).toMatchObject({ type: 'group', items: [{ name: 'Font checks' }] });
   });
 
-  it('is idempotent, so reopening settings does not stack duplicate controls', () => {
-    tab.display();
-    tab.display();
-
-    expect(
-      tab.containerEl.querySelectorAll('.setting-item:not(.setting-item-heading)'),
-    ).toHaveLength(7);
-  });
-
-  it('renders the diagnostics heading as a Setting heading, not a raw element', () => {
-    tab.display();
-
-    const heading = tab.containerEl.querySelector('.setting-item-heading');
-    expect(heading?.textContent).toContain('Fonts found');
-    // A heading is not one of the seven controls the test above counts.
-    expect(heading?.classList.contains('setting-item')).toBe(false);
+  it('does not access the font folder while Obsidian indexes settings for search', () => {
+    const refresh = vi.spyOn(plugin, 'rescanIfStale').mockResolvedValue(false);
+    tab.getSettingDefinitions();
+    tab.getSettingDefinitions();
+    expect(refresh).not.toHaveBeenCalled();
   });
 
   it('warns when the families shown were never confirmed against this device', () => {
     // The Sync case: data.json arrives with the cache, the dot-folder never does.
     vi.spyOn(plugin, 'unverifiedCache').mockReturnValue(
-      'No font files were found in .fonts, so the families below come from the last successful scan and may not exist on this device.',
+      'No font files were found in .fonts, so the listed families come from the last successful scan and may not exist on this device.',
     );
 
-    tab.display();
+    openTab();
 
     // Scoped to the diagnostics section: the default folder ('.fonts') now also carries
     // its own dot-prefix warning next to the folder field, so an unscoped query could
@@ -121,7 +142,7 @@ describe('LocalFontsSettingTab', () => {
   });
 
   it('tells the user the folder is empty rather than showing nothing', () => {
-    tab.display();
+    openTab();
 
     const empty = tab.containerEl.querySelector('.local-fonts-empty');
     expect(empty?.textContent).toContain('No fonts found');
@@ -149,7 +170,7 @@ describe('LocalFontsSettingTab', () => {
       ],
     };
 
-    tab.display();
+    openDetails();
 
     const card = tab.containerEl.querySelector('.local-fonts-family');
     expect(card?.querySelector('summary')?.textContent).toBe('Probe Sans');
@@ -180,7 +201,7 @@ describe('LocalFontsSettingTab', () => {
       ],
     };
 
-    tab.display();
+    openDetails();
 
     const card = tab.containerEl.querySelector('.local-fonts-family');
     expect(card?.querySelector('.local-fonts-warning')?.textContent).toContain('cannot render');
@@ -209,7 +230,7 @@ describe('LocalFontsSettingTab', () => {
       ],
     };
 
-    tab.display();
+    openDetails();
 
     const card = tab.containerEl.querySelector('.local-fonts-family');
     expect(card?.querySelector('.local-fonts-warning')).toBeNull();
@@ -240,7 +261,7 @@ describe('LocalFontsSettingTab', () => {
       ],
     };
 
-    tab.display();
+    openDetails();
 
     const card = tab.containerEl.querySelector('.local-fonts-family');
     expect(card?.textContent).toContain('no 400');
@@ -269,7 +290,7 @@ describe('LocalFontsSettingTab', () => {
       ],
     };
 
-    tab.display();
+    openDetails();
 
     const source = tab.containerEl.querySelector('.local-fonts-face-source');
     expect(source?.textContent).toContain('guessed from filename');
@@ -312,7 +333,7 @@ describe('LocalFontsSettingTab', () => {
       ],
     };
 
-    tab.display();
+    openDetails();
 
     const rows = tab.containerEl.querySelectorAll('.local-fonts-faces li');
     expect(rows[0]?.querySelector('.local-fonts-face-source')?.textContent).toContain(
@@ -355,7 +376,7 @@ describe('LocalFontsSettingTab', () => {
       ],
     };
 
-    tab.display();
+    openDetails();
 
     const axes = tab.containerEl.querySelector('.local-fonts-face-axes');
     expect(axes?.textContent).toContain('wght 100–900 (default 400)');
@@ -383,7 +404,7 @@ describe('LocalFontsSettingTab', () => {
       ],
     };
 
-    tab.display();
+    openDetails();
 
     expect(tab.containerEl.querySelector('.local-fonts-face-axes')).toBeNull();
   });
@@ -424,7 +445,7 @@ describe('LocalFontsSettingTab', () => {
       ],
     };
 
-    tab.display();
+    openDetails();
 
     const rows = tab.containerEl.querySelectorAll('.local-fonts-faces li');
     // Faces are rendered in scan order (ttf, then woff2); woff2 wins on format rank.
@@ -472,7 +493,7 @@ describe('LocalFontsSettingTab', () => {
       ],
     };
 
-    tab.display();
+    openDetails();
 
     const rows = tab.containerEl.querySelectorAll('.local-fonts-faces li');
     expect(rows[0]?.querySelector('.local-fonts-face-verdict')?.textContent).toBe(
@@ -519,7 +540,7 @@ describe('LocalFontsSettingTab', () => {
       ],
     };
 
-    tab.display();
+    openDetails();
 
     const rows = tab.containerEl.querySelectorAll('.local-fonts-faces li');
     expect(rows[0]?.querySelector('.local-fonts-face-verdict')?.textContent).toBe(
@@ -566,7 +587,7 @@ describe('LocalFontsSettingTab', () => {
       ],
     };
 
-    tab.display();
+    openDetails();
 
     // The family as a whole is fine (the ttf can render), so no family-level warning —
     // but the woff2 face specifically cannot draw its colour format on Chromium, and
@@ -584,16 +605,35 @@ describe('LocalFontsSettingTab', () => {
   it('surfaces a file the scanner had to skip', () => {
     vi.spyOn(plugin, 'skippedFiles').mockReturnValue(['.fonts/broken.ttf']);
 
-    tab.display();
+    openTab();
 
     const warning = tab.containerEl.querySelector('.local-fonts-diagnostics .local-fonts-warning');
     expect(warning?.textContent).toContain('.fonts/broken.ttf');
   });
 
+  it('shows a device storage problem in diagnostics and clears it after a successful save', async () => {
+    vi.spyOn(plugin, 'rescanIfStale').mockResolvedValue(false);
+    const failed = vi.spyOn(plugin.app, 'saveLocalStorage').mockImplementation(() => {
+      throw new Error('quota');
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await plugin.rescan();
+    openTab();
+    expect(tab.containerEl.querySelector('.local-fonts-diagnostics')?.textContent).toContain(
+      'next startup',
+    );
+    failed.mockRestore();
+    await plugin.rescan({ force: true });
+    openTab();
+    expect(tab.containerEl.querySelector('.local-fonts-diagnostics')?.textContent).not.toContain(
+      'next startup',
+    );
+  });
+
   it('surfaces a failed scan', () => {
     vi.spyOn(plugin, 'lastScanFailure').mockReturnValue('disk exploded');
 
-    tab.display();
+    openTab();
 
     const warning = tab.containerEl.querySelector('.local-fonts-diagnostics .local-fonts-warning');
     expect(warning?.textContent).toContain('disk exploded');
@@ -605,14 +645,14 @@ describe('LocalFontsSettingTab', () => {
   it('says so when the stylesheet the fonts are written into was never found', () => {
     vi.spyOn(plugin, 'stylesheetMissing').mockReturnValue(true);
 
-    tab.display();
+    openTab();
 
     const warning = tab.containerEl.querySelector('.local-fonts-diagnostics .local-fonts-warning');
     expect(warning?.textContent).toContain('stylesheet was not found');
   });
 
   it('says nothing about the stylesheet when it was found, which is every normal run', () => {
-    tab.display();
+    openTab();
 
     const warnings = Array.from(
       tab.containerEl.querySelectorAll('.local-fonts-diagnostics .local-fonts-warning'),
@@ -657,7 +697,7 @@ describe('LocalFontsSettingTab', () => {
         ],
       };
 
-      tab.display();
+      openDetails();
 
       const card = tab.containerEl.querySelector('.local-fonts-family');
       const chips = Array.from(card?.querySelectorAll('.local-fonts-weight-chip') ?? []);
@@ -689,7 +729,7 @@ describe('LocalFontsSettingTab', () => {
         ],
       };
 
-      tab.display();
+      openDetails();
 
       const card = tab.containerEl.querySelector('.local-fonts-family');
       const missing = card?.querySelector('.local-fonts-weight-chip-missing');
@@ -718,7 +758,7 @@ describe('LocalFontsSettingTab', () => {
         ],
       };
 
-      tab.display();
+      openDetails();
 
       const card = tab.containerEl.querySelector('.local-fonts-family');
       expect(card?.querySelector('.local-fonts-weight-chip-missing')).toBeNull();
@@ -752,14 +792,14 @@ describe('LocalFontsSettingTab', () => {
     it('renders no sample at all while the card is collapsed', () => {
       withCache();
 
-      tab.display();
+      openDetails();
 
       expect(tab.containerEl.querySelector('.local-fonts-sample')).toBeNull();
     });
 
     it('renders the sample, styled in the real family, once the card is expanded', async () => {
       withCache();
-      tab.display();
+      openDetails();
 
       const card = tab.containerEl.querySelector('.local-fonts-family') as HTMLDetailsElement;
       const summary = card.querySelector('summary');
@@ -776,7 +816,7 @@ describe('LocalFontsSettingTab', () => {
 
     it('does not create a second sample element on repeated expand/collapse', async () => {
       withCache();
-      tab.display();
+      openDetails();
 
       const card = tab.containerEl.querySelector('.local-fonts-family') as HTMLDetailsElement;
       const summary = card.querySelector('summary');
@@ -815,7 +855,7 @@ describe('LocalFontsSettingTab', () => {
         ],
       };
 
-      tab.display();
+      openDetails();
 
       const card = tab.containerEl.querySelector('.local-fonts-family');
       const badges = card?.querySelectorAll('.local-fonts-os-badge');
@@ -855,7 +895,7 @@ describe('LocalFontsSettingTab', () => {
         ],
       };
 
-      tab.display();
+      openDetails();
 
       const card = tab.containerEl.querySelector('.local-fonts-family');
       const badges = Array.from(card?.querySelectorAll('.local-fonts-os-badge') ?? []);
@@ -892,7 +932,7 @@ describe('LocalFontsSettingTab', () => {
         ],
       };
 
-      tab.display();
+      openDetails();
 
       const card = tab.containerEl.querySelector('.local-fonts-family');
       const badges = Array.from(card?.querySelectorAll('.local-fonts-os-badge') ?? []);
@@ -930,7 +970,7 @@ describe('LocalFontsSettingTab', () => {
         ],
       };
 
-      tab.display();
+      openDetails();
 
       const card = tab.containerEl.querySelector('.local-fonts-family');
       const badges = Array.from(card?.querySelectorAll('.local-fonts-os-badge') ?? []);
@@ -973,7 +1013,7 @@ describe('LocalFontsSettingTab', () => {
         ],
       };
 
-      tab.display();
+      openDetails();
 
       const card = tab.containerEl.querySelector('.local-fonts-family');
       const badges = Array.from(card?.querySelectorAll('.local-fonts-os-badge') ?? []);
@@ -1006,7 +1046,7 @@ describe('LocalFontsSettingTab', () => {
         ],
       };
 
-      tab.display();
+      openDetails();
 
       const card = tab.containerEl.querySelector('.local-fonts-family');
       const badges = Array.from(card?.querySelectorAll('.local-fonts-os-badge') ?? []);
@@ -1040,7 +1080,7 @@ describe('LocalFontsSettingTab', () => {
         ],
       };
 
-      tab.display();
+      openDetails();
 
       const card = tab.containerEl.querySelector('.local-fonts-family');
       const badges = Array.from(card?.querySelectorAll('.local-fonts-os-badge') ?? []);
@@ -1086,12 +1126,9 @@ describe('LocalFontsSettingTab', () => {
       ],
     };
 
-    tab.display();
+    openDetails();
 
-    const options = Array.from(
-      tab.containerEl.querySelectorAll('select')[0]?.querySelectorAll('option') ?? [],
-    );
-    expect(options.map((o) => o.value)).toStrictEqual(['', 'Anteater', 'Zebra']);
+    expect(dropdown('role:text')).toStrictEqual(['', 'Anteater', 'Zebra']);
     const cards = tab.containerEl.querySelectorAll('.local-fonts-family');
     expect(cards[0]?.querySelector('.local-fonts-licence')?.textContent).toBe('OFL-1.1');
   });
@@ -1099,40 +1136,36 @@ describe('LocalFontsSettingTab', () => {
   it('saves and applies the chosen family when a role changes', async () => {
     const saveSettings = vi.spyOn(plugin, 'saveSettings').mockResolvedValue();
     const applyFonts = vi.spyOn(plugin, 'applyFonts').mockImplementation(() => undefined);
-    tab.display();
+    openTab();
 
-    await asTestable(tab).commitRoleChange('text', 'Probe Sans');
+    await tab.setControlValue('role:text', 'Probe Sans');
 
     expect(plugin.settings.roles.text).toBe('Probe Sans');
     expect(saveSettings).toHaveBeenCalled();
     expect(applyFonts).toHaveBeenCalled();
   });
 
-  for (const path of ['legacy', 'declarative'] as const)
-    it(`applies a ${path} role change while persistence is still pending`, async () => {
-      let finishSave = (): void => {};
-      const pendingSave = new Promise<void>((resolve) => {
-        finishSave = resolve;
-      });
-      vi.spyOn(plugin, 'saveSettings').mockReturnValue(pendingSave);
-      const applyFonts = vi.spyOn(plugin, 'applyFonts').mockImplementation(() => undefined);
-      const commit =
-        path === 'legacy'
-          ? asTestable(tab).commitRoleChange('emoji', 'Probe Emoji')
-          : tab.setControlValue('role:emoji', 'Probe Emoji');
-      try {
-        expect(plugin.settings.roles.emoji).toBe('Probe Emoji');
-        expect(applyFonts).toHaveBeenCalledOnce();
-      } finally {
-        finishSave();
-        await commit;
-      }
+  it('applies a role change while persistence is still pending', async () => {
+    let finishSave = (): void => {};
+    const pendingSave = new Promise<void>((resolve) => {
+      finishSave = resolve;
     });
+    vi.spyOn(plugin, 'saveSettings').mockReturnValue(pendingSave);
+    const applyFonts = vi.spyOn(plugin, 'applyFonts').mockImplementation(() => undefined);
+    const commit = tab.setControlValue('role:emoji', 'Probe Emoji');
+    try {
+      expect(plugin.settings.roles.emoji).toBe('Probe Emoji');
+      expect(applyFonts).toHaveBeenCalledOnce();
+    } finally {
+      finishSave();
+      await commit;
+    }
+  });
 
   it('keeps role persistence failures visible after applying the in-memory selection', async () => {
     vi.spyOn(plugin, 'saveSettings').mockRejectedValue(new Error('settings write failed'));
     const applyFonts = vi.spyOn(plugin, 'applyFonts').mockImplementation(() => undefined);
-    await expect(asTestable(tab).commitRoleChange('text', 'Probe Sans')).rejects.toThrow(
+    await expect(tab.setControlValue('role:text', 'Probe Sans')).rejects.toThrow(
       'settings write failed',
     );
     expect(applyFonts).toHaveBeenCalledOnce();
@@ -1142,9 +1175,9 @@ describe('LocalFontsSettingTab', () => {
     plugin.settings.roles.text = 'Probe Sans';
     vi.spyOn(plugin, 'saveSettings').mockResolvedValue();
     vi.spyOn(plugin, 'applyFonts').mockImplementation(() => undefined);
-    tab.display();
+    openTab();
 
-    await asTestable(tab).commitRoleChange('text', '');
+    await tab.setControlValue('role:text', '');
 
     expect(plugin.settings.roles.text).toBeNull();
   });
@@ -1152,9 +1185,9 @@ describe('LocalFontsSettingTab', () => {
   it('saves and applies hardOverride when the toggle changes', async () => {
     const saveSettings = vi.spyOn(plugin, 'saveSettings').mockResolvedValue();
     const applyFonts = vi.spyOn(plugin, 'applyFonts').mockImplementation(() => undefined);
-    tab.display();
+    openTab();
 
-    await asTestable(tab).commitHardOverride(true);
+    await tab.setControlValue('hardOverride', true);
 
     expect(plugin.settings.hardOverride).toBe(true);
     expect(saveSettings).toHaveBeenCalled();
@@ -1163,6 +1196,7 @@ describe('LocalFontsSettingTab', () => {
 
   describe('the Check button', () => {
     beforeEach(() => {
+      vi.spyOn(plugin, 'rescanIfStale').mockResolvedValue(false);
       document.body.appendChild(tab.containerEl);
     });
 
@@ -1187,6 +1221,38 @@ describe('LocalFontsSettingTab', () => {
       vi.restoreAllMocks();
     });
 
+    function checkButton(): HTMLButtonElement {
+      const button = Array.from(tab.containerEl.querySelectorAll('button')).find(
+        (item) => item.textContent === 'Check',
+      );
+      if (button === undefined) throw new Error('No Check button');
+      return button;
+    }
+
+    function checkResults(): HTMLElement {
+      const results = tab.containerEl.querySelector<HTMLElement>('.local-fonts-check-results');
+      if (results === null) throw new Error('No results');
+      return results;
+    }
+
+    it('keeps diagnostics empty until Check is clicked and preserves warnings across checks', async () => {
+      plugin.settings.cache = { version: 2, folder: '.fonts', faces: [face('Role Text')] };
+      openTab();
+      expect(tab.containerEl.querySelector('.local-fonts-diagnostics:empty')).not.toBeNull();
+      vi.spyOn(plugin, 'lastScanFailure').mockReturnValue('Folder unavailable');
+      openTab();
+      const section = tab.containerEl.querySelector('.local-fonts-diagnostics');
+      expect(section?.querySelector('.local-fonts-check-results')).toBeNull();
+      const button = checkButton();
+      button.click();
+      await settle();
+      button.click();
+      expect(section?.querySelector('.local-fonts-warning')?.textContent).toContain(
+        'Folder unavailable',
+      );
+      expect(section?.querySelectorAll('.local-fonts-check-results')).toHaveLength(1);
+    });
+
     it('reports loading and requested stacks for Text plus Emoji', async () => {
       plugin.settings.cache = {
         version: 2,
@@ -1207,11 +1273,8 @@ describe('LocalFontsSettingTab', () => {
       } as DOMRectList);
       const load = vi.fn().mockResolvedValue([{}]);
       Object.defineProperty(document, 'fonts', { configurable: true, value: { load } });
-      tab.display();
-      const button = Array.from(tab.containerEl.querySelectorAll('button')).find(
-        (item) => item.textContent === 'Check',
-      );
-      button?.click();
+      openTab();
+      checkButton().click();
       await vi.waitFor(() => {
         const text = tab.containerEl.querySelector('.local-fonts-check-results')?.textContent ?? '';
         expect(text).toContain('Text: Role Text — Local font loaded');
@@ -1244,10 +1307,8 @@ describe('LocalFontsSettingTab', () => {
         configurable: true,
         value: { load: vi.fn().mockResolvedValue([{}]) },
       });
-      tab.display();
-      Array.from(tab.containerEl.querySelectorAll('button'))
-        .find((item) => item.textContent === 'Check')
-        ?.click();
+      openTab();
+      checkButton().click();
       await vi.waitFor(() => {
         const text = tab.containerEl.querySelector('.local-fonts-check-results')?.textContent ?? '';
         expect(text).toContain('Text: Role Text — Local font loaded');
@@ -1260,23 +1321,24 @@ describe('LocalFontsSettingTab', () => {
     it('uses the displayed results ownerDocument for loading and computed stacks', async () => {
       plugin.settings.cache = { version: 2, folder: '.fonts', faces: [face('Role Text')] };
       plugin.settings.roles.text = 'Role Text';
-      tab.display();
+      openTab();
       const frame = document.body.createEl('iframe');
       const other = frame.contentDocument;
       if (other === null) throw new Error('No iframe document');
       const view = document.body.createDiv({ cls: 'markdown-preview-view' });
       view.createEl('p', { text: 'Body' }).setCssStyles({ fontFamily: 'Role Text' });
       other.body.appendChild(view);
-      const results = tab.containerEl.querySelector<HTMLElement>('.local-fonts-check-results');
-      if (results === null) throw new Error('No results');
-      other.body.appendChild(results);
+      other.body.appendChild(tab.containerEl);
       const load = vi.fn().mockResolvedValue([{}]);
       Object.defineProperty(other, 'fonts', { configurable: true, value: { load } });
       if (other.defaultView === null) throw new Error('No iframe window');
       vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue({
         length: 1,
       } as DOMRectList);
-      await (tab as unknown as { runCheck(results: HTMLElement): Promise<void> }).runCheck(results);
+      checkButton().click();
+      await settle();
+      const results = checkResults();
+      expect(results.ownerDocument).toBe(other);
       expect(load).toHaveBeenCalledWith("64px 'Role Text'", 'ABCАБя0123');
       expect(results.textContent).toContain(
         'Reading text: Selected font is first in the checked stack',
@@ -1284,7 +1346,7 @@ describe('LocalFontsSettingTab', () => {
       frame.remove();
     });
 
-    it('stops a pending Check after display rerenders and detaches its results ancestor', async () => {
+    it('stops a pending Check after an update rerenders and detaches its results ancestor', async () => {
       plugin.settings.cache = {
         version: 2,
         folder: '.fonts',
@@ -1292,9 +1354,7 @@ describe('LocalFontsSettingTab', () => {
       };
       plugin.settings.roles.text = 'Role Text';
       plugin.settings.roles.emoji = 'Role Emoji';
-      tab.display();
-      const results = tab.containerEl.querySelector<HTMLElement>('.local-fonts-check-results');
-      if (results === null) throw new Error('No results');
+      openTab();
       let resolveLoad: (faces: object[]) => void = () => {};
       const load = vi
         .fn()
@@ -1309,14 +1369,13 @@ describe('LocalFontsSettingTab', () => {
         configurable: true,
         value: { load },
       });
-      const pending = (
-        tab as unknown as { runCheck(results: HTMLElement): Promise<void> }
-      ).runCheck(results);
-      tab.display();
+      checkButton().click();
+      const results = checkResults();
+      openTab();
       expect(results.parentElement).not.toBeNull();
       expect(results.isConnected).toBe(false);
       resolveLoad([{}]);
-      await pending;
+      await settle();
       expect(results.textContent).not.toContain('Text:');
       expect(load).toHaveBeenCalledTimes(1);
     });
@@ -1324,12 +1383,8 @@ describe('LocalFontsSettingTab', () => {
     it('ignores an overlapping Check click and replaces completed results on a later click', async () => {
       plugin.settings.cache = { version: 2, folder: '.fonts', faces: [face('Role Text')] };
       plugin.settings.roles.text = 'Role Text';
-      tab.display();
-      const button = Array.from(tab.containerEl.querySelectorAll('button')).find(
-        (item) => item.textContent === 'Check',
-      );
-      const results = tab.containerEl.querySelector<HTMLElement>('.local-fonts-check-results');
-      if (results === null) throw new Error('No results');
+      openTab();
+      const button = checkButton();
       let resolveLoad: (faces: object[]) => void = () => {};
       const load = vi.fn().mockImplementation(
         () =>
@@ -1338,8 +1393,9 @@ describe('LocalFontsSettingTab', () => {
           }),
       );
       Object.defineProperty(document, 'fonts', { configurable: true, value: { load } });
-      button?.click();
-      button?.click();
+      button.click();
+      button.click();
+      const results = checkResults();
       expect(load).toHaveBeenCalledTimes(1);
       resolveLoad([{}]);
       await vi.waitFor(() => {
@@ -1347,7 +1403,7 @@ describe('LocalFontsSettingTab', () => {
       });
       expect(results.querySelectorAll('.local-fonts-check-role')).toHaveLength(1);
       await settle();
-      button?.click();
+      button.click();
       resolveLoad([{}]);
       await vi.waitFor(() => {
         expect(results.textContent).toContain('Text: Role Text — Local font loaded');
@@ -1359,12 +1415,10 @@ describe('LocalFontsSettingTab', () => {
     it('does not probe a same-named system font when the Emoji alias is unavailable', async () => {
       plugin.settings.cache = { version: 2, folder: '.fonts', faces: [face('Role Text')] };
       plugin.settings.roles.emoji = 'Missing Emoji';
-      tab.display();
+      openTab();
       const load = vi.fn().mockResolvedValue([{}]);
       Object.defineProperty(document, 'fonts', { configurable: true, value: { load } });
-      Array.from(tab.containerEl.querySelectorAll('button'))
-        .find((item) => item.textContent === 'Check')
-        ?.click();
+      checkButton().click();
       await vi.waitFor(() => {
         expect(tab.containerEl.querySelector('.local-fonts-check-results')?.textContent).toContain(
           'Emoji: Missing Emoji — Could not verify this font',
@@ -1375,36 +1429,25 @@ describe('LocalFontsSettingTab', () => {
   });
 
   describe('the folder field', () => {
-    const folderWarning = (): Element | null | undefined => {
-      const folderControl = tab.containerEl.querySelectorAll(
-        '.setting-item:not(.setting-item-heading)',
-      )[0];
-      return folderControl?.querySelector('.local-fonts-warning');
-    };
-
-    it('warns that Sync excludes the folder when it starts with a dot, linking to the help docs', () => {
-      plugin.settings.folder = '.fonts';
-      tab.display();
-
-      const warning = folderWarning();
-      expect(warning?.textContent).toContain('Obsidian Sync will not sync .folders');
-      expect(warning?.querySelector('a')?.getAttribute('href')).toBe(
-        'https://obsidian.md/help/sync/settings#Hidden+files+and+folders',
-      );
-    });
-
-    it('warns about a hidden folder nested under a visible one', () => {
-      plugin.settings.folder = 'assets/.fonts';
-      tab.display();
-
-      expect(folderWarning()?.textContent).toContain('Obsidian Sync will not sync .folders');
-    });
-
-    it('does not warn for the default folder, which is visible', () => {
-      tab.display();
-
-      expect(folderWarning()).toBeNull();
-    });
+    it.each(['', '   ', '/', '.', './', 'fonts/..'])(
+      'restores the previous folder for "%s" without scanning or saving',
+      async (value) => {
+        plugin.settings.folder = '.fonts';
+        vi.spyOn(plugin, 'rescanIfStale').mockResolvedValue(false);
+        const scan = vi.spyOn(plugin, 'rescan').mockResolvedValue();
+        const save = vi.spyOn(plugin, 'saveSettings').mockResolvedValue();
+        openTab();
+        const input = tab.containerEl.querySelector('input');
+        if (input === null) throw new Error('missing folder input');
+        input.value = value;
+        input.dispatchEvent(new FocusEvent('blur'));
+        await settle();
+        expect(input.value).toBe('.fonts');
+        expect(plugin.settings.folder).toBe('.fonts');
+        expect(scan).not.toHaveBeenCalled();
+        expect(save).not.toHaveBeenCalled();
+      },
+    );
 
     it('commits and rescans once, on blur, rather than on every keystroke', async () => {
       const rescan = vi.spyOn(plugin, 'rescan').mockResolvedValue();
@@ -1413,12 +1456,12 @@ describe('LocalFontsSettingTab', () => {
       // that is an implementation detail of one call, and this test is about the blur,
       // so the tab's own check is stubbed out rather than left to stay invisible by luck.
       vi.spyOn(plugin, 'rescanIfStale').mockResolvedValue(false);
-      tab.display();
+      openTab();
 
       const input = tab.containerEl.querySelector('input') as HTMLInputElement;
       input.value = '.f';
       input.dispatchEvent(new Event('input'));
-      input.value = '.fonts2';
+      input.value = ' .fonts2 ';
       input.dispatchEvent(new Event('input'));
       expect(rescan).not.toHaveBeenCalled();
 
@@ -1427,10 +1470,10 @@ describe('LocalFontsSettingTab', () => {
         expect(rescan).toHaveBeenCalledTimes(1);
       });
       expect(plugin.settings.folder).toBe('.fonts2');
+      expect(updated).toHaveBeenCalledOnce();
     });
 
     it('shows a folder change that failed to scan, the same as any other failed scan', async () => {
-      withoutUpdateApi();
       vi.spyOn(plugin, 'rescanIfStale').mockResolvedValue(false);
       vi.spyOn(plugin, 'saveSettings').mockResolvedValue();
       let failure: string | null = null;
@@ -1441,7 +1484,7 @@ describe('LocalFontsSettingTab', () => {
         throw new Error(failure);
       });
       vi.spyOn(console, 'error').mockImplementation(() => undefined);
-      tab.display();
+      openTab();
 
       const input = tab.containerEl.querySelector('input') as HTMLInputElement;
       input.value = '.fonts-elsewhere';
@@ -1453,7 +1496,7 @@ describe('LocalFontsSettingTab', () => {
 
     it('does not rescan on blur when the folder was not actually changed', async () => {
       const rescan = vi.spyOn(plugin, 'rescan').mockResolvedValue();
-      tab.display();
+      openTab();
 
       const input = tab.containerEl.querySelector('input') as HTMLInputElement;
       input.dispatchEvent(new FocusEvent('blur'));
@@ -1467,10 +1510,10 @@ describe('LocalFontsSettingTab', () => {
     it('logs rather than throws when committing the new folder fails', async () => {
       vi.spyOn(plugin, 'rescan').mockRejectedValue(new Error('scan blew up'));
       const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-      tab.display();
+      openTab();
 
       const input = tab.containerEl.querySelector('input') as HTMLInputElement;
-      input.value = '.fonts2';
+      input.value = ' .fonts2 ';
       input.dispatchEvent(new FocusEvent('blur'));
 
       await vi.waitFor(() => {
@@ -1516,17 +1559,8 @@ describe('LocalFontsSettingTab', () => {
         ],
       };
 
-      tab.display();
-
-      const selects = tab.containerEl.querySelectorAll('select');
-      // ROLES order is text, interface, monospace, headings, emoji — the 5th select
-      // is the Emoji role's dropdown.
-      const emojiOptions = Array.from(selects[4]?.querySelectorAll('option') ?? []).map(
-        (o) => o.value,
-      );
-      const textOptions = Array.from(selects[0]?.querySelectorAll('option') ?? []).map(
-        (o) => o.value,
-      );
+      const emojiOptions = dropdown('role:emoji');
+      const textOptions = dropdown('role:text');
 
       expect(emojiOptions).toStrictEqual(['', 'Probe Emoji']);
       // Every other role must still list every family, colour or not.
@@ -1558,13 +1592,7 @@ describe('LocalFontsSettingTab', () => {
         ],
       };
 
-      tab.display();
-
-      const selects = tab.containerEl.querySelectorAll('select');
-      const emojiOptions = Array.from(selects[4]?.querySelectorAll('option') ?? []).map(
-        (o) => o.value,
-      );
-
+      const emojiOptions = dropdown('role:emoji');
       expect(emojiOptions).toStrictEqual(['']);
     });
 
@@ -1590,29 +1618,19 @@ describe('LocalFontsSettingTab', () => {
         ],
       };
 
-      tab.display();
-
-      const selects = tab.containerEl.querySelectorAll('select');
-      const emojiOptions = Array.from(selects[4]?.querySelectorAll('option') ?? []).map(
-        (o) => o.value,
-      );
+      const emojiOptions = dropdown('role:emoji');
       expect(emojiOptions).toStrictEqual(['']);
 
-      const emojiControl = tab.containerEl.querySelectorAll(
-        '.setting-item:not(.setting-item-heading)',
-      )[5];
-      expect(emojiControl?.textContent).toContain('No colour-emoji font found');
+      const emoji = definitions()[5];
+      expect(emoji !== undefined && 'desc' in emoji && emoji.desc).toContain(
+        'No colour-emoji font found',
+      );
     });
   });
 
-  describe('the declarative settings API (Obsidian 1.13+)', () => {
-    function definitions(): SettingDefinitionItem[] {
-      return tab.getSettingDefinitions();
-    }
-
-    it('describes the same seven controls as display(), plus one render definition for diagnostics', () => {
+  describe('the declarative settings API', () => {
+    it('keeps the folder, five roles, override and checks on the main page', () => {
       const defs = definitions();
-
       expect(defs).toHaveLength(8);
       expect(defs.map((def) => ('name' in def ? def.name : null))).toStrictEqual([
         'Fonts folder',
@@ -1622,13 +1640,12 @@ describe('LocalFontsSettingTab', () => {
         'Headings',
         'Emoji',
         'Hard override',
-        'Fonts found',
+        'Font checks',
       ]);
       const controlTypes = defs
-        .slice(0, 7)
+        .slice(1, 7)
         .map((def) => ('control' in def ? def.control.type : null));
       expect(controlTypes).toStrictEqual([
-        'text',
         'dropdown',
         'dropdown',
         'dropdown',
@@ -1667,98 +1684,25 @@ describe('LocalFontsSettingTab', () => {
       expect((desc as DocumentFragment).textContent).not.toContain('Obsidian Sync');
     });
 
-    it('marks the heading row so its body stacks below the heading instead of beside it', () => {
-      // `.setting-item` is a flex row of `.setting-item-info` and `.setting-item-control`,
-      // so the diagnostics body lands as a third flex item and the heading is squeezed
-      // into a narrow column beside the cards. styles.css turns the row into a block via
-      // this class; without it the layout breaks, so the class is part of the contract.
+    it('cleans up the checks row before Obsidian renders it again', () => {
       const definition = definitions()[7];
-      if (definition === undefined || !('render' in definition)) {
-        throw new Error('expected a render definition for the diagnostics section');
-      }
-      const settingEl = createDiv({ cls: 'setting-item' });
-      const setHeading = vi.fn();
-      const setting = { setHeading, settingEl } as unknown as Setting;
-
-      const cleanup = definition.render(setting, {} as unknown as SettingGroup);
-
-      expect(settingEl.hasClass('local-fonts-diagnostics-row')).toBe(true);
-      expect(settingEl.querySelector('.local-fonts-diagnostics')).not.toBeNull();
-      expect(setHeading).toHaveBeenCalledTimes(1);
-
-      // Obsidian may re-render a definition; without cleanup each pass would leave
-      // another copy of every family card behind.
+      if (definition === undefined || !('render' in definition)) throw new Error('Missing checks');
+      const setting = new Setting(tab.containerEl);
+      const cleanup = definition.render(setting, new SettingGroup(tab.containerEl));
+      expect(setting.settingEl.querySelector('.local-fonts-diagnostics')).not.toBeNull();
       cleanup?.();
-      expect(settingEl.querySelector('.local-fonts-diagnostics')).toBeNull();
-      expect(settingEl.hasClass('local-fonts-diagnostics-row')).toBe(false);
+      expect(setting.settingEl.querySelector('.local-fonts-diagnostics')).toBeNull();
+      expect(setting.settingEl.hasClass('local-fonts-checks')).toBe(false);
     });
 
-    it('offers only colour-glyph families for the Emoji dropdown, matching renderRoles', () => {
-      plugin.settings.cache = {
-        version: 2,
-        folder: '.fonts',
-        faces: [
-          {
-            path: '.fonts/probe-emoji/probe-emoji.woff2',
-            format: 'woff2',
-            size: 1,
-            mtime: 1,
-            family: 'Probe Emoji',
-            weight: 400,
-            italic: false,
-            colorFormats: ['COLR0'],
-            scripts: ['emoji'],
-            axes: [],
-            license: null,
-            source: 'name-table',
-          },
-        ],
-      };
-
-      const emojiDef = definitions()[5];
-      const control =
-        emojiDef !== undefined && 'control' in emojiDef ? emojiDef.control : undefined;
-      expect(control?.type === 'dropdown' ? Object.keys(control.options) : null).toStrictEqual([
-        '',
-        'Probe Emoji',
-      ]);
-    });
-
-    it('getControlValue reads the current folder, roles and hardOverride, and returns undefined for an unknown key', () => {
+    it('getControlValue reads the current roles and hardOverride, and returns undefined for an unknown key', () => {
       plugin.settings.roles.text = 'Probe Sans';
       plugin.settings.hardOverride = true;
 
-      expect(tab.getControlValue('folder')).toBe(plugin.settings.folder);
       expect(tab.getControlValue('role:text')).toBe('Probe Sans');
       expect(tab.getControlValue('role:interface')).toBe('');
       expect(tab.getControlValue('hardOverride')).toBe(true);
       expect(tab.getControlValue('nonsense')).toBeUndefined();
-    });
-
-    it('setControlValue commits a folder change through the same path as the text field', async () => {
-      const rescan = vi.spyOn(plugin, 'rescan').mockResolvedValue();
-      vi.spyOn(plugin, 'saveSettings').mockResolvedValue();
-
-      await tab.setControlValue('folder', '.fonts2');
-
-      expect(plugin.settings.folder).toBe('.fonts2');
-      expect(rescan).toHaveBeenCalledTimes(1);
-    });
-
-    it('calls update() instead of display() after a folder change, when running under Obsidian 1.13+', async () => {
-      vi.spyOn(plugin, 'rescan').mockResolvedValue();
-      vi.spyOn(plugin, 'saveSettings').mockResolvedValue();
-      const display = vi.spyOn(tab, 'display');
-      // Obsidian 1.13+ adds `update()` to the base SettingTab class; the test mock's
-      // base class predates that API, so it's stubbed on directly to exercise the
-      // branch that picks it over `display()`.
-      const update = vi.fn();
-      (tab as unknown as { update: () => void }).update = update;
-
-      await tab.setControlValue('folder', '.fonts3');
-
-      expect(update).toHaveBeenCalledTimes(1);
-      expect(display).not.toHaveBeenCalled();
     });
 
     it('setControlValue commits a role change through the same path as the dropdown', async () => {
@@ -1771,21 +1715,12 @@ describe('LocalFontsSettingTab', () => {
       expect(applyFonts).toHaveBeenCalled();
     });
 
-    it('setControlValue commits hardOverride through the same path as the toggle', async () => {
-      vi.spyOn(plugin, 'saveSettings').mockResolvedValue();
-      vi.spyOn(plugin, 'applyFonts').mockImplementation(() => undefined);
-
-      await tab.setControlValue('hardOverride', true);
-
-      expect(plugin.settings.hardOverride).toBe(true);
-    });
-
     it('setControlValue does nothing and does not throw for an unknown key', () => {
       expect(() => tab.setControlValue('nonsense', 'anything')).not.toThrow();
       expect(tab.setControlValue('nonsense', 'anything')).toBeUndefined();
     });
 
-    it('the diagnostics render definition marks its row as a heading and renders the same body display() does', () => {
+    it('builds family cards only when the details page is opened', () => {
       plugin.settings.cache = {
         version: 2,
         folder: '.fonts',
@@ -1806,16 +1741,16 @@ describe('LocalFontsSettingTab', () => {
           },
         ],
       };
-      const diagnostics = definitions()[7];
-      if (diagnostics === undefined || !('render' in diagnostics)) {
-        throw new Error('expected a render definition');
-      }
-
-      const setting = new Setting(document.body.createDiv());
-      diagnostics.render(setting, {} as unknown as SettingGroup);
-
-      expect(setting.settingEl.classList.contains('setting-item-heading')).toBe(true);
-      const card = setting.settingEl.querySelector('.local-fonts-family');
+      openTab();
+      expect(tab.containerEl.querySelector('.local-fonts-family')).toBeNull();
+      const details = definitions()[8];
+      expect(details).toMatchObject({
+        type: 'page',
+        name: 'Font details',
+      });
+      expect(details !== undefined && 'desc' in details && details.desc).toContain('1 family');
+      openDetails();
+      const card = tab.containerEl.querySelector('.local-fonts-family');
       expect(card?.querySelector('summary')?.textContent).toBe('Probe Sans');
     });
   });
@@ -1851,10 +1786,9 @@ describe('LocalFontsSettingTab', () => {
     }
 
     it('re-renders with the newly found family when the folder had changed', async () => {
-      withoutUpdateApi();
       cacheOneFamily('Old Family');
       vi.spyOn(plugin, 'rescanIfStale').mockImplementation(async () => {
-        // Deferred past the synchronous part of display(), the way a real scan is: the
+        // Deferred past the initial render, the way a real scan is: the
         // point of the assertion below is that the cached list is drawn straight away
         // rather than waiting on disk.
         await Promise.resolve();
@@ -1862,33 +1796,24 @@ describe('LocalFontsSettingTab', () => {
         return true;
       });
 
-      tab.display();
-      expect(tab.containerEl.textContent).toContain('Old Family');
+      openTab();
+      expect(dropdown('role:text')).toStrictEqual(['', 'Old Family']);
       await settle();
-
-      expect(tab.containerEl.textContent).toContain('New Family');
-      expect(tab.containerEl.textContent).not.toContain('Old Family');
+      expect(updated).toHaveBeenCalledOnce();
+      expect(dropdown('role:text')).toStrictEqual(['', 'New Family']);
     });
 
     it('leaves the rendered tab alone when the folder still matches the cache', async () => {
-      withoutUpdateApi();
       cacheOneFamily('Old Family');
       vi.spyOn(plugin, 'rescanIfStale').mockResolvedValue(false);
 
-      tab.display();
+      openTab();
       const marker = tab.containerEl.createDiv({ cls: 'survives-only-without-a-rerender' });
       await settle();
 
       expect(tab.containerEl.contains(marker)).toBe(true);
     });
 
-    /**
-     * The hook that actually matters on Obsidian 1.13. Verified against 1.13.7: the base
-     * class renders a shown tab through `renderTab()`, which redraws from a cached
-     * `settingItems` array and calls neither `display()` nor `getSettingDefinitions()`
-     * again — so without this the folder was only ever read on the first render after a
-     * plugin load, which is precisely the "restart Obsidian to see a new font" symptom.
-     */
     describe('renderTab, the per-open hook on Obsidian 1.13+', () => {
       it('checks the folder every time the tab is shown', async () => {
         const refresh = vi.spyOn(plugin, 'rescanIfStale').mockResolvedValue(false);
@@ -1923,51 +1848,18 @@ describe('LocalFontsSettingTab', () => {
       });
     });
 
-    it('re-renders through update() rather than display() on Obsidian 1.13+', async () => {
-      cacheOneFamily('Old Family');
-      vi.spyOn(plugin, 'rescanIfStale').mockResolvedValue(true);
-      const update = vi.fn();
-      (tab as unknown as { update: () => void }).update = update;
-
-      tab.getSettingDefinitions();
-      await settle();
-
-      expect(update).toHaveBeenCalledTimes(1);
-    });
-
-    /**
-     * The re-render re-reads the definitions, which kicks the refresh off again. Without
-     * a guard held across the re-render that recurses until the folder happens to settle,
-     * doing a full stat sweep of the folder on every lap.
-     */
     it('does not kick off a second refresh from the re-render it triggered', async () => {
-      withoutUpdateApi();
       cacheOneFamily('Old Family');
       const refresh = vi.spyOn(plugin, 'rescanIfStale').mockResolvedValue(true);
+      vi.spyOn(tab, 'update').mockImplementation(openTab);
 
-      tab.display();
-      await settle();
-
-      expect(refresh).toHaveBeenCalledTimes(1);
-    });
-
-    it('does not kick one off from the 1.13+ re-render either, which re-reads the definitions', async () => {
-      cacheOneFamily('Old Family');
-      const refresh = vi.spyOn(plugin, 'rescanIfStale').mockResolvedValue(true);
-      // What Obsidian 1.13's own `update()` does: re-read the declarative definitions and
-      // redraw from them. Reading them is one of the two places a refresh starts.
-      (tab as unknown as { update: () => void }).update = (): void => {
-        tab.getSettingDefinitions();
-      };
-
-      tab.getSettingDefinitions();
+      openTab();
       await settle();
 
       expect(refresh).toHaveBeenCalledTimes(1);
     });
 
     it('shows a failed refresh in the tab, not only in the console', async () => {
-      withoutUpdateApi();
       cacheOneFamily('Old Family');
       // The failure has to arrive *after* the first render, the way a real one does, or
       // the warning would already be on screen and the re-render would prove nothing.
@@ -1980,7 +1872,7 @@ describe('LocalFontsSettingTab', () => {
       });
       const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
-      tab.display();
+      openTab();
       expect(tab.containerEl.textContent).not.toContain('Last scan failed');
       await settle();
 
@@ -2007,7 +1899,7 @@ describe('LocalFontsSettingTab', () => {
       vi.spyOn(plugin, 'rescanIfStale').mockResolvedValue(false);
       plugin.settings.cache = { version: 2, folder: '.fonts', faces: [] };
 
-      tab.display();
+      openTab();
 
       expect(() => rescanButton()).not.toThrow();
     });
@@ -2015,7 +1907,7 @@ describe('LocalFontsSettingTab', () => {
     it('forces a full re-read, which the automatic check cannot be made to do', async () => {
       vi.spyOn(plugin, 'rescanIfStale').mockResolvedValue(false);
       const rescan = vi.spyOn(plugin, 'rescan').mockResolvedValue();
-      tab.display();
+      openTab();
 
       rescanButton().click();
 
@@ -2029,7 +1921,7 @@ describe('LocalFontsSettingTab', () => {
       const rescan = vi
         .spyOn(plugin, 'rescan')
         .mockImplementation(() => new Promise<void>(() => undefined));
-      tab.display();
+      openTab();
 
       rescanButton().click();
       rescanButton().click();
@@ -2049,12 +1941,11 @@ describe('LocalFontsSettingTab', () => {
      * losing both the original scan failure and the render one.
      */
     it('survives a re-render that itself throws while reporting a failure', async () => {
-      withoutUpdateApi();
       vi.spyOn(plugin, 'rescanIfStale').mockResolvedValue(false);
       vi.spyOn(plugin, 'rescan').mockRejectedValue(new Error('disk exploded'));
       const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-      tab.display();
-      vi.spyOn(tab, 'display').mockImplementation(() => {
+      openTab();
+      vi.spyOn(tab, 'update').mockImplementation(() => {
         throw new Error('the render blew up too');
       });
 
@@ -2071,10 +1962,9 @@ describe('LocalFontsSettingTab', () => {
     });
 
     it('does not send the re-render back to disk to re-check what it just scanned', async () => {
-      withoutUpdateApi();
       const refresh = vi.spyOn(plugin, 'rescanIfStale').mockResolvedValue(false);
       vi.spyOn(plugin, 'rescan').mockResolvedValue();
-      tab.display();
+      openTab();
       await settle();
       expect(refresh).toHaveBeenCalledTimes(1);
 
@@ -2085,7 +1975,6 @@ describe('LocalFontsSettingTab', () => {
     });
 
     it('shows a failed rescan in the tab, not only in the console', async () => {
-      withoutUpdateApi();
       vi.spyOn(plugin, 'rescanIfStale').mockResolvedValue(false);
       // Recorded when the rescan fails, not before, so the assertion below can only pass
       // through a re-render that happened after the click.
@@ -2097,7 +1986,7 @@ describe('LocalFontsSettingTab', () => {
         throw new Error(failure);
       });
       const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-      tab.display();
+      openTab();
       await settle();
       expect(tab.containerEl.textContent).not.toContain('Last scan failed');
 

@@ -206,8 +206,7 @@ function resolveFamilyAndWeight(
   const id1 = names.get(NAME_FAMILY) ?? '';
   const legacyToken = typographicFamily === undefined ? findTrailingStyleToken(id1) : null;
   const family =
-    typographicFamily ??
-    (legacyToken !== null && legacyToken.weight === os2Weight ? legacyToken.strippedFamily : id1);
+    typographicFamily ?? (legacyToken?.weight === os2Weight ? legacyToken.strippedFamily : id1);
 
   const typographicSubfamily = names.get(NAME_TYPOGRAPHIC_SUBFAMILY);
   const subfamilyTokenWeight =

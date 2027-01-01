@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import { env } from 'node:process';
 import { parseObsidianVersions } from 'wdio-obsidian-service';
+import { publicVersions } from './helpers/versions.js';
 
 const repoRoot = path.resolve(import.meta.dirname, '..', '..');
 const cacheDir = path.resolve(repoRoot, '.obsidian-cache');
@@ -10,11 +11,8 @@ const cacheDir = path.resolve(repoRoot, '.obsidian-cache');
 // against; an empty "hostile" or "migration-v1" vault today would test nothing.
 const vault = path.resolve(repoRoot, 'tests', 'vaults', 'minimal');
 
-// Test against both the oldest Obsidian version this plugin claims to support
-// (manifest.json's minAppVersion, via "earliest") and the newest stable release.
-// Override for a one-off run, e.g.: OBSIDIAN_VERSIONS="1.8.0/1.8.0" pnpm run test:e2e
 const desktopVersions = await parseObsidianVersions(
-  env['OBSIDIAN_VERSIONS'] ?? 'earliest/earliest latest/latest',
+  publicVersions(env['OBSIDIAN_VERSIONS'] ?? 'earliest/earliest latest/latest'),
   {
     cacheDir,
   },

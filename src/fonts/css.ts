@@ -118,7 +118,7 @@ function fontFace(face: FaceRecord, url: string, family: string, restricted: boo
     `  font-style: ${face.italic ? 'italic' : 'normal'};`,
     `  font-weight: ${weightDescriptor(face)};`,
     '  font-display: swap;',
-    `  src: url('${url}') format('${CSS_FORMAT[face.format]}');`,
+    `  src: url(${quote(url)}) format('${CSS_FORMAT[face.format]}');`,
   ];
   if (restricted) {
     lines.push(`  unicode-range: ${EMOJI_UNICODE_RANGE};`);

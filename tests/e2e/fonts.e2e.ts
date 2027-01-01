@@ -19,75 +19,6 @@ describe('local fonts apply in a real Obsidian', () => {
     await waitForFixtureFonts();
   });
 
-  // The guard for the bug this delivery mechanism exists to fix. Everything else in
-  // this file reads the main window, where every previous mechanism also worked — only
-  // a second, real Document can tell whether the CSS actually crossed the boundary.
-  // Obsidian's own settings dialog was one of these windows on the desktop build where
-  // this was found, so a regression here is the "fonts apply everywhere except inside a
-  // plugin's settings tab" report all over again. Settings is not driven directly: it
-  // opens in a separate window only under some versions and platforms, which would make
-  // for a test that passes by not exercising anything. A workspace pop-out is the same
-  // second-document condition, unconditionally.
-  //
-  // The pop-out is inspected from inside the main window through its `win` handle
-  // rather than by switching WebDriver window handles: the assertion is about CSS
-  // reaching a second document, and reading it directly keeps the test from depending
-  // on how the driver enumerates Obsidian's windows.
-  it('reaches a pop-out window, which only mirrored element text ever does', async function () {
-    // Mobile has no second window to reach: `openPopoutLeaf` throws "This feature is
-    // only available in the desktop app" there, which is how the Android leg of this
-    // matrix failed while the desktop legs all passed. Skipped rather than quietly
-    // returned from, so the report says this ran nowhere rather than passing hollowly.
-    const isDesktop = await browser.executeObsidian(
-      ({ obsidian }) => obsidian.Platform.isDesktopApp,
-    );
-    if (!isDesktop) {
-      this.skip();
-    }
-
-    const result = await browser.executeObsidian(async ({ app }) => {
-      const workspace = app.workspace as unknown as {
-        openLinkText: (link: string, source: string, pane: string) => Promise<unknown>;
-        floatingSplit: { children: Array<{ win: Window }> };
-      };
-      await workspace.openLinkText('Welcome.md', '', 'window');
-
-      try {
-        // Obsidian clones the head into the new window asynchronously; poll for the
-        // condition rather than sleeping on a margin that ages badly.
-        let variable = '';
-        let fontFaceRules = 0;
-        for (let attempt = 0; attempt < 40; attempt++) {
-          await new Promise((resolve) => setTimeout(resolve, 250));
-          const win = workspace.floatingSplit.children[0]?.win;
-          if (win === undefined) {
-            continue;
-          }
-          const doc = win.document;
-          fontFaceRules = Array.from(doc.head.querySelectorAll('style')).filter(
-            (el) =>
-              el.textContent.includes('--local-fonts-sheet') &&
-              el.textContent.includes('Probe Sans'),
-          ).length;
-          variable = win.getComputedStyle(doc.body).getPropertyValue('--font-text-override').trim();
-          if (variable !== '' && fontFaceRules > 0) {
-            break;
-          }
-        }
-        return { variable, fontFaceRules };
-      } finally {
-        for (const child of [...workspace.floatingSplit.children]) {
-          child.win.close();
-        }
-      }
-    });
-
-    // The generated CSS is present in the pop-out's own copy of styles.css...
-    expect(result.fontFaceRules).toBe(1);
-    // ...and Obsidian's cascade in that window actually resolves to it.
-    expect(result.variable).toContain('Probe Sans');
-  });
-
   it('applies its stylesheet exactly once, into styles.css and nowhere else', async () => {
     const placements = await browser.executeObsidian(() => {
       const inStyleElements = Array.from(document.head.querySelectorAll('style')).filter((el) =>
@@ -265,5 +196,77 @@ describe('local fonts apply in a real Obsidian', () => {
 
     expect(result.matchesProbeSans).toBe(true);
     expect(result.differsFromFallback).toBe(true);
+  });
+
+  // Keep the native window last. Obsidian 1.0.3 on Windows can hang opening
+  // Welcome.md in the main editor while the same note's pop-out is closing.
+  //
+  // The guard for the bug this delivery mechanism exists to fix. Everything else in
+  // this file reads the main window, where every previous mechanism also worked — only
+  // a second, real Document can tell whether the CSS actually crossed the boundary.
+  // Obsidian's own settings dialog was one of these windows on the desktop build where
+  // this was found, so a regression here is the "fonts apply everywhere except inside a
+  // plugin's settings tab" report all over again. Settings is not driven directly: it
+  // opens in a separate window only under some versions and platforms, which would make
+  // for a test that passes by not exercising anything. A workspace pop-out is the same
+  // second-document condition, unconditionally.
+  //
+  // The pop-out is inspected from inside the main window through its `win` handle
+  // rather than by switching WebDriver window handles: the assertion is about CSS
+  // reaching a second document, and reading it directly keeps the test from depending
+  // on how the driver enumerates Obsidian's windows.
+  it('reaches a pop-out window, which only mirrored element text ever does', async function () {
+    // Mobile has no second window to reach: `openPopoutLeaf` throws "This feature is
+    // only available in the desktop app" there, which is how the Android leg of this
+    // matrix failed while the desktop legs all passed. Skipped rather than quietly
+    // returned from, so the report says this ran nowhere rather than passing hollowly.
+    const isDesktop = await browser.executeObsidian(
+      ({ obsidian }) => obsidian.Platform.isDesktopApp,
+    );
+    if (!isDesktop) {
+      this.skip();
+    }
+
+    const result = await browser.executeObsidian(async ({ app }) => {
+      const workspace = app.workspace as unknown as {
+        openLinkText: (link: string, source: string, pane: string) => Promise<unknown>;
+        floatingSplit: { children: Array<{ win: Window }> };
+      };
+      await workspace.openLinkText('Welcome.md', '', 'window');
+
+      try {
+        // Obsidian clones the head into the new window asynchronously; poll for the
+        // condition rather than sleeping on a margin that ages badly.
+        let variable = '';
+        let fontFaceRules = 0;
+        for (let attempt = 0; attempt < 40; attempt++) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          const win = workspace.floatingSplit.children[0]?.win;
+          if (win === undefined) {
+            continue;
+          }
+          const doc = win.document;
+          fontFaceRules = Array.from(doc.head.querySelectorAll('style')).filter(
+            (el) =>
+              el.textContent.includes('--local-fonts-sheet') &&
+              el.textContent.includes('Probe Sans'),
+          ).length;
+          variable = win.getComputedStyle(doc.body).getPropertyValue('--font-text-override').trim();
+          if (variable !== '' && fontFaceRules > 0) {
+            break;
+          }
+        }
+        return { variable, fontFaceRules };
+      } finally {
+        for (const child of [...workspace.floatingSplit.children]) {
+          child.win.close();
+        }
+      }
+    });
+
+    // The generated CSS is present in the pop-out's own copy of styles.css...
+    expect(result.fontFaceRules).toBe(1);
+    // ...and Obsidian's cascade in that window actually resolves to it.
+    expect(result.variable).toContain('Probe Sans');
   });
 });

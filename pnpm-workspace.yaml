@@ -2,12 +2,10 @@ packages:
   - .
 
 minimumReleaseAge: 1440
-minimumReleaseAgeExclude:
-  - obsidian-test-mocks@3.7.0
 blockExoticSubdeps: true
 saveExact: true
 peerDependencyRules:
-  # eslint-plugin-obsidianmd@0.4.1 pins its `obsidian` peer to the exact version that
+  # eslint-plugin-obsidianmd@0.4.2 pins its `obsidian` peer to the exact version that
   # was current when it was published — it only reads `obsidian`'s stable, long-lived
   # PluginManifest type shape, not runtime behavior, so a newer `obsidian` (which this
   # template intentionally tracks via "latest" for current API typings) is fine here.
@@ -18,14 +16,17 @@ overrides:
   # Security patch for a transitive dep of mocha/wdio; drop-in bump everywhere it's
   # pulled in.
   serialize-javascript: '>=7.0.7'
-  # NOT overriding brace-expansion (`pnpm audit` flags GHSA-mh99-v99m-4gvg via several
-  # minimatch@<10 chains — eslint's own resolution, and @wdio/cli's). Every minimatch
-  # below 10.x expects brace-expansion's old default-export shape; forcing the patched
-  # major (which only exports named bindings) breaks eslint and wdio outright — tried
-  # it, confirmed both failures directly. No compatible patched version exists for the
-  # old API shape. Not exploitable here: only matches this repo's own glob patterns,
-  # never attacker-controlled input. Tracked via Renovate; resolves once eslint/wdio
-  # move to minimatch@10+.
+  # wdio-obsidian-reporter accepts any WDIO >=9.18, including 10.x. Keep its
+  # reporters on the runner's version and within our supported Node range.
+  'wdio-obsidian-reporter>@wdio/reporter': '9.32.0'
+  'wdio-obsidian-reporter>@wdio/spec-reporter': '9.32.0'
+  # Appium pins older HTTP and WebSocket clients. Only replace those pins.
+  'axios@1.20.0': '1.23.0'
+  'ws@8.22.0': '8.23.4'
+  # These security fixes are only available in the next major version.
+  # The Obsidian test service uses tar.create to copy fixtures to Android.
+  'wdio-obsidian-service>tar@7': '8.2.3'
+  'minimatch@10': '11.0.31'
 
 allowBuilds:
   # webdriverio's Firefox/Edge driver managers — Obsidian is Electron/Chromium-only,

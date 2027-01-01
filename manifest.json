@@ -1,8 +1,8 @@
 {
   "id": "local-fonts",
   "name": "Local Fonts",
-  "version": "1.4.1",
-  "minAppVersion": "1.0.3",
+  "version": "1.5.0",
+  "minAppVersion": "1.13.0",
   "description": "Load fonts from a folder in your vault and apply them to text, interface, headings, code and emoji.",
   "author": "flowing-abyss",
   "authorUrl": "https://github.com/flowing-abyss",

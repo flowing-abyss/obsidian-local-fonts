@@ -197,22 +197,5 @@ export default defineConfig(
       'obsidianmd/prefer-window-timers': 'off',
     },
   },
-  {
-    // `display()` is deprecated since Obsidian 1.13.0 in favour of the declarative
-    // `getSettingDefinitions()` API (which this file also implements — see
-    // `getSettingDefinitions()`/`getControlValue()`/`setControlValue()` in
-    // settings-tab.ts, sharing its builders with `display()` so the two can't drift).
-    // `display()` itself must still be kept and must still work: manifest.json's
-    // minAppVersion is 1.0.3, and Obsidian's own JSDoc on `display()` says to keep it
-    // as the fallback for any Obsidian version below 1.13, which does not know about
-    // `getSettingDefinitions()` and will call `display()` directly. This override is
-    // therefore required for as long as minAppVersion stays below 1.13.0, and should
-    // be deleted the moment it rises to or past that. Applies to the test file too,
-    // since it exercises `display()` directly.
-    files: ['src/settings-tab.ts', 'src/settings-tab.test.ts'],
-    rules: {
-      '@typescript-eslint/no-deprecated': 'off',
-    },
-  },
   prettier,
 );

@@ -53,6 +53,7 @@ describe('independent role ownership', () => {
           expect(line).toMatch(/: '__local-fonts-emoji__', var\(--local-fonts-base-[a-z0-9-]+\);$/);
         expect(css).not.toMatch(/,\s*(?:inherit|initial|unset)\s*;/);
         expect(css).not.toMatch(/,\s*,/);
+        expect(css).not.toMatch(/:has\(/i);
         for (const line of css.split('\n')) {
           const property = line.trim().split(':')[0];
           if (property?.startsWith('--') === true) expect(line).not.toContain(`var(${property})`);

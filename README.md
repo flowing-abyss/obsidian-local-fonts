@@ -69,7 +69,8 @@ ttf, then the smaller file.
 
 ## Settings
 
-**Fonts folder** takes a vault-relative path.
+**Fonts folder** takes a path inside your vault. If you clear the field, the previous
+folder stays selected.
 
 **Text**, **Interface**, **Monospace** and **Headings** each take a family from the fonts
 you have, or leave the theme alone. Assignments are independent: you can choose several
@@ -87,7 +88,8 @@ standard surfaces when a theme sets `font-family` directly. Icon elements stay u
 
 ## Diagnostics
 
-Every family gets a card listing the weights it has, the scripts it covers, and the
+Open **Font details** under **Diagnostics** in the Local Fonts settings.
+Each family has a card listing the available weights, the scripts it covers, and the
 operating systems that can render it. Each face shows its format, file size, colour
 format, and whether the plugin selected it for this device. The sample line is drawn in
 the family itself, and it loads only once you expand the card.
@@ -98,6 +100,9 @@ The **Check** button asks the current device to load each assigned local font, t
 the requested font stacks of representative open views. It reports a load failure, an
 unverified load, and whether another family precedes the selection. It cannot confirm
 which font drew every character; glyph coverage and browser fallback still decide that.
+
+If a font is temporarily unreadable, the plugin keeps its last known details and tries
+again the next time it checks the folder. Diagnostics shows which files need attention.
 
 The **Rescan** button re-reads every file in the folder from scratch. Change detection
 normally compares each file's size and modification time, which is quick enough to run
@@ -121,9 +126,9 @@ carrying both. Any combination of those works.
 
 ## Limitations
 
-The desktop test matrix covers Obsidian 1.0.3 and the latest stable release on
-Windows, macOS and Linux. Android tests drive the real app in an emulator, covering
-Obsidian 1.8.10 and the latest stable release. iOS requires the
+We test Obsidian 1.13.4 and the latest stable release on Windows, macOS, Linux and
+an Android emulator. Version 1.13.4 was the first public release in the 1.13 series.
+iOS requires the
 [real-device verification procedure](tests/manual/font-roles-ios.md); Check can
 report loading and requested stack order, but final glyph rendering still needs
 inspection on an iOS device.
@@ -132,6 +137,8 @@ Emoji on iOS depend on which colour formats your files carry. When they fail, th
 shows which format is missing.
 
 ## Installation
+
+Local Fonts 1.5.0 requires Obsidian 1.13.0 or later.
 
 Open Settings → Community plugins, browse for **Local Fonts**, then install and enable it.
 You can also install it straight from

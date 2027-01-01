@@ -37,8 +37,11 @@ function findSibling(input: ExtractInput): string | null {
 }
 
 async function tryParseSfnt(path: string, read: FileReader): Promise<SfntInfo | null> {
+  // A read failure is temporary. Only fall back to a guessed family after
+  // actually seeing the file, otherwise the guess can persist across restarts.
+  const bytes = await read(path);
   try {
-    const info = parseSfnt(await read(path));
+    const info = parseSfnt(bytes);
     return info.family !== '' ? info : null;
   } catch {
     return null;
@@ -156,13 +159,8 @@ async function readSfntInfo(input: ExtractInput, format: FontFormat): Promise<Sf
     return tryParseSfnt(input.path, input.read);
   }
 
-  let decoded: ArrayBuffer | null = null;
-  try {
-    const raw = await input.read(input.path);
-    decoded = format === 'woff2' ? await decodeWoff2(raw) : await decodeWoff1(raw);
-  } catch {
-    decoded = null;
-  }
+  const raw = await input.read(input.path);
+  const decoded = format === 'woff2' ? await decodeWoff2(raw) : await decodeWoff1(raw);
 
   if (decoded !== null) {
     try {
@@ -182,8 +180,9 @@ async function readSfntInfo(input: ExtractInput, format: FontFormat): Promise<Sf
  * even when full metadata is not. Only called for woff2 paths — see the call site.
  */
 async function readColorFormats(input: ExtractInput): Promise<ColorFormat[]> {
+  const bytes = await input.read(input.path);
   try {
-    return woff2ColorFormats(await input.read(input.path));
+    return woff2ColorFormats(bytes);
   } catch {
     return [];
   }
