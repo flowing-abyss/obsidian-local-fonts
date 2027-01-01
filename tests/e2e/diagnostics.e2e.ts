@@ -211,29 +211,6 @@ interface DeferredRoleSave {
 }
 
 describe('visible font diagnostics', () => {
-  it('clears the missing-folder warning on reopening settings after the fonts return', async () => {
-    await withRoleScenario('folder recovery', async () => {
-      // Move the entire folder in the temporary vault to preserve the file stamps.
-      await browser.executeObsidian(({ app }) => app.vault.adapter.rename('.fonts', '.fonts-away'));
-      try {
-        await openRoleSettings();
-        const missing = await resultText('.local-fonts-diagnostics');
-        expect(missing).toContain('No font files were found in .fonts');
-        expect(missing).toContain('Probe Sans');
-        await closeRoleSettings();
-      } finally {
-        await browser.executeObsidian(({ app }) =>
-          app.vault.adapter.rename('.fonts-away', '.fonts'),
-        );
-      }
-
-      await openRoleSettings();
-      const restored = await resultText('.local-fonts-diagnostics');
-      expect(restored).toContain('Probe Sans');
-      expect(restored).not.toContain('No font files were found');
-    });
-  });
-
   it('follows Emoji-only, Text plus Emoji, precedence, and no open text surface', async () => {
     await withRoleScenario('diagnostics roles', async () => {
       await openRoleNote('reading');
@@ -368,6 +345,36 @@ describe('visible font diagnostics', () => {
         expect(result).not.toContain('Reading text:');
       }
       await assertReadableFallback();
+    });
+  });
+
+  it('clears the missing-folder warning on reopening settings after the fonts return', async () => {
+    await withRoleScenario('folder recovery', async () => {
+      async function readDiagnostics(): Promise<string> {
+        await openRoleSettings();
+        try {
+          return await resultText('.local-fonts-diagnostics');
+        } finally {
+          // A separate settings window can outlive the call to setting.close().
+          await closeRoleSettings();
+        }
+      }
+
+      // Move the entire folder in the temporary vault to preserve the file stamps.
+      await browser.executeObsidian(({ app }) => app.vault.adapter.rename('.fonts', '.fonts-away'));
+      try {
+        const missing = await readDiagnostics();
+        expect(missing).toContain('No font files were found in .fonts');
+        expect(missing).toContain('Probe Sans');
+      } finally {
+        await browser.executeObsidian(({ app }) =>
+          app.vault.adapter.rename('.fonts-away', '.fonts'),
+        );
+      }
+
+      const restored = await readDiagnostics();
+      expect(restored).toContain('Probe Sans');
+      expect(restored).not.toContain('No font files were found');
     });
   });
 });
