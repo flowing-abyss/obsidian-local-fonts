@@ -95,7 +95,7 @@ function findPluginStyleElement(): HTMLStyleElement | null {
  * do not travel at all.
  */
 function describeUnverifiedCache(folder: string): string {
-  const base = `No font files were found in ${folder}, so the families below come from the last successful scan and may not exist on this device.`;
+  const base = `No font files were found in ${folder}, so the listed families come from the last successful scan and may not exist on this device.`;
   return isHiddenPath(folder)
     ? `${base} Obsidian Sync does not sync folders whose name starts with a dot, so a synced vault will not carry this one. Moving the fonts to a folder without a leading dot fixes it.`
     : base;
@@ -159,7 +159,8 @@ export default class LocalFontsPlugin extends Plugin {
 
     // Startup path only: read the cache, build a string, inject it. No font I/O.
     this.applyFonts();
-    this.addSettingTab(new LocalFontsSettingTab(this.app, this));
+    const tab = new LocalFontsSettingTab(this.app, this);
+    this.addSettingTab(tab);
 
     // Obsidian reads a plugin's styles.css from disk and appends it to the head only
     // after `onload` returns, so the element the CSS goes into does not exist yet on
@@ -170,12 +171,17 @@ export default class LocalFontsPlugin extends Plugin {
 
     // Scanning is deliberately deferred off the critical path.
     this.app.workspace.onLayoutReady(() => {
-      this.rescanIfStale().catch((error: unknown) => {
-        // The message itself is already recorded by `queueScan`, which is what the
-        // settings tab reads back; this only keeps the stack in the console for whoever
-        // is debugging a report.
-        console.error('[local-fonts] rescan failed', error);
-      });
+      this.rescanIfStale()
+        .then((changed) => {
+          // Settings search may already have indexed the old dropdowns at registration.
+          if (changed && !this.unloaded) tab.update();
+        })
+        .catch((error: unknown) => {
+          // The message itself is already recorded by `queueScan`, which is what the
+          // settings tab reads back; this only keeps the stack in the console for whoever
+          // is debugging a report.
+          console.error('[local-fonts] rescan failed', error);
+        });
     });
   }
 

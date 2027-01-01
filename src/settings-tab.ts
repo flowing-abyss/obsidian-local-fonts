@@ -1,9 +1,11 @@
 import {
   Platform,
   PluginSettingTab,
-  Setting,
   type App,
+  type Setting,
+  type SettingDefinitionControl,
   type SettingDefinitionItem,
+  type SettingGroupItem,
 } from 'obsidian';
 import { resolveEmojiAlias } from './fonts/css.js';
 import { quote } from './fonts/family.js';
@@ -163,11 +165,6 @@ function roleControlKey(role: RoleName): string {
 }
 
 /**
- * Which family names a role's dropdown should offer, and its (possibly overridden)
- * description — shared by `renderRoles` (the pre-1.13 `display()` path) and
- * `getSettingDefinitions()` (the 1.13+ declarative path), so the two can never drift
- * apart on which families are offered for which role.
- *
  * The Emoji role is filtered to families with at least one colour-glyph face — only
  * those are plausible emoji fonts. `scripts.includes('emoji')` is not used for this:
  * that probe covers U+2600-26FF (miscellaneous symbols), which ordinary text fonts
@@ -199,14 +196,7 @@ export class LocalFontsSettingTab extends PluginSettingTab {
    */
   private checkInFlight = false;
 
-  /**
-   * Suppresses the refresh a render would otherwise kick off. Held while one is already
-   * running, and for the whole of every `rerender()` — every re-render this tab does is
-   * already the result of a scan that just finished, so re-checking the folder from
-   * inside one is pure duplicate work. Without it the 1.13+ path also recurses: it
-   * re-renders through `update()`, `update()` re-reads `getSettingDefinitions()`, and
-   * that is one of the two places a refresh starts.
-   */
+  /** Suppress duplicate folder checks during a scan or an update of the current view. */
   private refreshInFlight = false;
 
   /** Set while a user-requested full rescan runs, so a second click cannot start another. */
@@ -220,22 +210,8 @@ export class LocalFontsSettingTab extends PluginSettingTab {
   }
 
   /**
-   * What Obsidian actually calls every time this tab is shown, on 1.13+.
-   *
-   * Neither `display()` nor `getSettingDefinitions()` is enough to catch that moment.
-   * Read out of the running app (1.13.7), the base class is:
-   *
-   *     renderTab() { this.settingItems.length > 0 ? renderDeclaratively(this) : this.display() }
-   *     update()    { this.settingItems = this.getSettingDefinitions(); ...refresh the page }
-   *
-   * so once the declarative definitions have been built — once per plugin load —
-   * reopening the tab redraws from that cached array and calls neither hook again. That
-   * is exactly why a font dropped into the folder used to need a restart of Obsidian to
-   * show up: the only thing that had ever read the folder was the first render.
-   *
-   * `renderTab` is not in the published typings, hence the prototype lookup rather than
-   * `super.renderTab()`. On a version that has no such method this is simply never
-   * called, and the refresh still happens through the two hooks below.
+   * Obsidian indexes the definitions at registration and reuses them on every open.
+   * Only the per-open hook should check the folder. It is absent from the typings.
    */
   renderTab(...args: unknown[]): unknown {
     this.refreshFromDisk();
@@ -245,75 +221,69 @@ export class LocalFontsSettingTab extends PluginSettingTab {
     return base.renderTab?.apply(this, args);
   }
 
-  override display(): void {
-    // display() runs again every time the tab is reopened; without this the controls stack.
-    this.containerEl.empty();
-
-    this.refreshFromDisk();
-    const families = this.plugin.families();
-
-    this.renderFolder();
-    this.renderRoles(this.familyNames(families), this.emojiFamilyNames(families));
-    this.renderHardOverride();
-    this.renderDiagnostics(this.containerEl, families, this.engine());
-  }
-
-  /**
-   * Declarative counterpart to `display()`, for Obsidian 1.13+: same seven controls
-   * (folder, five roles, hard override) plus the diagnostics section, built from the
-   * same `roleOptions`/`renderDiagnosticsBody` the imperative path uses, so the two
-   * can never render different settings or different diagnostics.
-   */
   override getSettingDefinitions(): SettingDefinitionItem[] {
-    this.refreshFromDisk();
     const families = this.plugin.families();
     const familyNames = this.familyNames(families);
     const emojiFamilyNames = this.emojiFamilyNames(families);
-    const engine = this.engine();
 
     return [
       {
-        name: 'Fonts folder',
-        desc: folderDescription(this.plugin.settings.folder),
-        control: { type: 'text', key: 'folder', defaultValue: this.plugin.settings.folder },
-      },
-      ...ROLES.map(([role, name, desc]) =>
-        this.roleDefinition(role, name, desc, { familyNames, emojiFamilyNames }),
-      ),
-      {
-        name: 'Hard override',
-        desc: 'Force fonts onto themes that set font-family directly. Icons are left alone.',
-        control: {
-          type: 'toggle',
-          key: 'hardOverride',
-          defaultValue: this.plugin.settings.hardOverride,
-        },
+        type: 'group',
+        heading: 'Font source',
+        items: [
+          {
+            name: 'Fonts folder',
+            desc: folderDescription(this.plugin.settings.folder),
+            render: (setting) => this.renderFolder(setting),
+          },
+        ],
       },
       {
-        name: 'Fonts found',
-        // `.setting-item` is a flex row of `.setting-item-info` and
-        // `.setting-item-control`, so the diagnostics body becomes a third flex item and
-        // the heading gets squeezed into a narrow column beside the cards. The row is
-        // switched to a block by `.local-fonts-diagnostics-row` in styles.css so the two
-        // stack instead. Inserting the body as a sibling of the row is not an option:
-        // Obsidian calls `render` before the row is attached, so it has no parent yet.
-        render: (setting): (() => void) => {
-          setting.setHeading();
-          setting.settingEl.addClass('local-fonts-diagnostics-row');
-          const section = this.renderDiagnosticsBody(setting.settingEl, families, engine);
-          return (): void => {
-            section.remove();
-            setting.settingEl.removeClass('local-fonts-diagnostics-row');
-          };
-        },
+        type: 'group',
+        heading: 'Font assignments',
+        items: [
+          ...ROLES.map(([role, name, desc]) =>
+            this.roleDefinition(role, name, desc, { familyNames, emojiFamilyNames }),
+          ),
+          {
+            name: 'Hard override',
+            desc: 'Force fonts onto themes that set font-family directly. Icons are left alone.',
+            control: { type: 'toggle', key: 'hardOverride' },
+          },
+        ],
       },
+      { type: 'group', heading: 'Diagnostics', items: this.diagnostics(families) },
     ];
   }
 
-  override getControlValue(key: string): unknown {
-    if (key === 'folder') {
-      return this.plugin.settings.folder;
+  private diagnostics(families: Map<string, FaceRecord[]>): SettingGroupItem[] {
+    const items: SettingGroupItem[] = [
+      {
+        name: 'Font checks',
+        desc: 'Test the selected fonts or scan the folder again.',
+        aliases: ['Rescan'],
+        render: (setting) => this.renderChecks(setting, families.size > 0),
+      },
+    ];
+    if (families.size > 0) {
+      const count = families.size === 1 ? '1 family' : `${families.size} families`;
+      items.push({
+        type: 'page',
+        name: 'Font details',
+        desc: `${count}. Preview fonts and check file formats and device support.`,
+        items: [
+          {
+            name: 'Font families',
+            desc: 'Expand a family to see its sample, weights and files.',
+            render: (setting) => this.renderFamilies(setting, families),
+          },
+        ],
+      });
     }
+    return items;
+  }
+
+  override getControlValue(key: string): unknown {
     if (key === 'hardOverride') {
       return this.plugin.settings.hardOverride;
     }
@@ -322,9 +292,6 @@ export class LocalFontsSettingTab extends PluginSettingTab {
   }
 
   override setControlValue(key: string, value: unknown): void | Promise<void> {
-    if (key === 'folder') {
-      return this.commitFolderChange(String(value));
-    }
     if (key === 'hardOverride') {
       return this.commitHardOverride(value === true);
     }
@@ -364,7 +331,7 @@ export class LocalFontsSettingTab extends PluginSettingTab {
       readonly familyNames: readonly string[];
       readonly emojiFamilyNames: readonly string[];
     },
-  ): SettingDefinitionItem {
+  ): SettingDefinitionControl {
     const { options, desc: description } = roleOptions(
       role,
       desc,
@@ -387,54 +354,26 @@ export class LocalFontsSettingTab extends PluginSettingTab {
     };
   }
 
-  /** Every one of the seven controls goes through here, so the class that keeps the
-   *  "exactly seven controls" test meaningful is applied in exactly one place. */
-  private newControl(name: string, desc: string | DocumentFragment): Setting {
-    return (
-      new Setting(this.containerEl)
-        // Real Obsidian's Setting always carries this class on settingEl; the test mock
-        // does not add it, so it's set explicitly here (harmless duplicate in-app) to keep
-        // the "seven controls" test discriminating on genuine DOM structure.
-        .setClass('setting-item')
-        .setName(name)
-        .setDesc(desc)
-    );
-  }
-
-  private renderFolder(): void {
-    this.newControl('Fonts folder', folderDescription(this.plugin.settings.folder)).addText(
-      (text) => {
-        text.setValue(this.plugin.settings.folder);
-        // onChange fires per keystroke; committing there would re-walk the whole folder
-        // once per character typed. Blur fires once, when the user is done editing, and
-        // reading the DOM value directly (rather than trusting onChange to have kept
-        // settings.folder in sync) means a change made without an intervening keystroke
-        // event is still picked up.
-        text.inputEl.addEventListener('blur', () => {
-          this.commitFolderChange(text.inputEl.value.trim()).catch((error: unknown) => {
-            console.error('[local-fonts] failed to apply the new fonts folder', error);
-            this.showRecordedFailure();
-          });
+  // The standard text binding saves each keystroke. A folder change triggers a
+  // scan, so accept the full path (including hidden folders) once on blur.
+  private renderFolder(setting: Setting): () => void {
+    let input: HTMLInputElement;
+    setting.addText((text) => {
+      text.setValue(this.plugin.settings.folder);
+      input = text.inputEl;
+      input.onblur = () => {
+        this.commitFolderChange(input.value.trim()).catch((error: unknown) => {
+          console.error('[local-fonts] failed to apply the new fonts folder', error);
+          this.showRecordedFailure();
         });
-      },
-    );
+      };
+    });
+    return () => {
+      input.onblur = null;
+    };
   }
 
-  /**
-   * Bring the cache in line with the folder as it is right now, and re-render if that
-   * changed anything. Called from both render entry points, because opening the tab is
-   * the one moment the user is most likely to have just dropped a font in — before this,
-   * a new file only showed up after restarting Obsidian.
-   *
-   * Deliberately fire-and-forget rather than awaited: `display()` and
-   * `getSettingDefinitions()` are synchronous by contract, and making the tab wait on
-   * disk before drawing anything would trade a stale list for an empty one. The cached
-   * list is drawn immediately and replaced if it turns out to be behind.
-   *
-   * The check underneath is a stat sweep of the folder, measured at 2.8ms across 45
-   * files through Obsidian's own adapter — the parse only follows when something really
-   * did change, and only for the files that changed.
-   */
+  // Draw from the cache immediately and update only after a change.
   private refreshFromDisk(): void {
     if (this.refreshInFlight) {
       return;
@@ -467,17 +406,6 @@ export class LocalFontsSettingTab extends PluginSettingTab {
   }
 
   /**
-   * Rebuild the whole tab, for the three things that change which families exist: a
-   * folder change, a refresh that found the folder had moved on, and a forced rescan.
-   * All three need a full structural refresh, not just a value update.
-   *
-   * `update()` (which re-reads `getSettingDefinitions()`) only exists on Obsidian 1.13+,
-   * where `display()` is never called by the framework and calling it manually would
-   * duplicate the declaratively-rendered DOM instead of replacing it — so this picks
-   * whichever of the two the running Obsidian version actually supports, rather than
-   * assuming.
-   */
-  /**
    * Put a scan failure the plugin has already recorded on screen, by rebuilding the tab
    * so its diagnostics section reads `lastScanFailure()` again.
    *
@@ -501,30 +429,9 @@ export class LocalFontsSettingTab extends PluginSettingTab {
     // must not go back to disk to check whether that scan is already out of date.
     this.refreshInFlight = true;
     try {
-      const withUpdate = this as unknown as { update?: () => void };
-      if (typeof withUpdate.update === 'function') {
-        withUpdate.update();
-      } else {
-        this.display();
-      }
+      this.update();
     } finally {
       this.refreshInFlight = wasRefreshing;
-    }
-  }
-
-  private renderRoles(familyNames: readonly string[], emojiFamilyNames: readonly string[]): void {
-    for (const [role, name, desc] of ROLES) {
-      const { options, desc: description } = roleOptions(role, desc, familyNames, emojiFamilyNames);
-
-      this.newControl(name, description).addDropdown((dropdown) => {
-        dropdown.addOption(NONE, 'Leave the theme alone');
-        for (const family of options) {
-          dropdown.addOption(family, family);
-        }
-        dropdown
-          .setValue(this.plugin.settings.roles[role] ?? NONE)
-          .onChange(this.commitRoleChange.bind(this, role));
-      });
     }
   }
 
@@ -536,54 +443,41 @@ export class LocalFontsSettingTab extends PluginSettingTab {
     await this.plugin.saveSettings();
   }
 
-  private renderHardOverride(): void {
-    this.newControl(
-      'Hard override',
-      'Force fonts onto themes that set font-family directly. Icons are left alone.',
-    ).addToggle((toggle) =>
-      toggle
-        .setValue(this.plugin.settings.hardOverride)
-        .onChange(this.commitHardOverride.bind(this)),
-    );
-  }
-
   private async commitHardOverride(value: boolean): Promise<void> {
     this.plugin.settings.hardOverride = value;
     await this.plugin.saveSettings();
     this.plugin.applyFonts();
   }
 
-  /**
-   * `new Setting(...).setHeading()` rather than a raw `<h3>`: this is the settings
-   * surface's own heading convention, and (unlike a plain element) it is visibly
-   * distinguishable from an actual control — real Obsidian tags both `.setting-item`
-   * and `.setting-item-heading` on it, so "exactly seven *controls*" stays a
-   * meaningful, DOM-verifiable contract even though this heading also lives under
-   * `containerEl`.
-   */
-  private renderDiagnostics(
-    parent: HTMLElement,
-    families: Map<string, FaceRecord[]>,
-    engine: Engine,
-  ): void {
-    new Setting(parent).setName('Fonts found').setHeading();
-    this.renderDiagnosticsBody(parent, families, engine);
+  private renderChecks(setting: Setting, hasFamilies: boolean): () => void {
+    setting.settingEl.addClass('local-fonts-checks');
+    const section = setting.settingEl.createDiv({ cls: 'local-fonts-diagnostics' });
+    this.renderWarnings(section);
+    if (hasFamilies) {
+      const results = section.createDiv({ cls: 'local-fonts-check-results' });
+      setting.addButton((button) =>
+        button.setButtonText('Check').onClick(() => {
+          this.check(results);
+        }),
+      );
+    } else {
+      section.createEl('p', {
+        cls: 'local-fonts-empty',
+        text: `No fonts found in ${this.plugin.settings.folder}. Put font files there, one folder per family.`,
+      });
+    }
+    setting.addButton((button) =>
+      button.setButtonText('Rescan').onClick(() => {
+        this.rescan();
+      }),
+    );
+    return () => {
+      section.remove();
+      setting.settingEl.removeClass('local-fonts-checks');
+    };
   }
 
-  /**
-   * The body of the diagnostics section, shared verbatim by `renderDiagnostics` (the
-   * pre-1.13 `display()` path, heading included) and `getSettingDefinitions()`'s
-   * `render` callback (the 1.13+ declarative path, which supplies its own heading via
-   * the row `Setting` it's already given) — so the two can never show different
-   * diagnostics.
-   */
-  private renderDiagnosticsBody(
-    parent: HTMLElement,
-    families: Map<string, FaceRecord[]>,
-    engine: Engine,
-  ): HTMLElement {
-    const section = parent.createDiv({ cls: 'local-fonts-diagnostics' });
-
+  private renderWarnings(section: HTMLElement): void {
     // Listed first because it outranks every other diagnostic here: when the stylesheet
     // was never found, nothing below it took effect either, however healthy the scan
     // results look. Without this the failure is a console line nobody reads, under a
@@ -591,7 +485,7 @@ export class LocalFontsSettingTab extends PluginSettingTab {
     if (this.plugin.stylesheetMissing()) {
       section.createEl('p', {
         cls: 'local-fonts-warning',
-        text: "The plugin's own stylesheet was not found in this window, so no font below is actually being applied. Restarting Obsidian usually fixes it; if it does not, please report it.",
+        text: "The plugin's own stylesheet was not found in this window, so no local fonts are being applied. Restarting Obsidian usually fixes it; if it does not, please report it.",
       });
     }
     const unverified = this.plugin.unverifiedCache();
@@ -609,32 +503,22 @@ export class LocalFontsSettingTab extends PluginSettingTab {
     if (skipped.length > 0) {
       section.createEl('p', {
         cls: 'local-fonts-warning',
-        text: `Could not read ${skipped.join(', ')}. Previously scanned fonts may still appear below.`,
+        text: `Could not read ${skipped.join(', ')}. Previously scanned fonts may still appear in Font details.`,
       });
     }
-
-    if (families.size === 0) {
-      section.createEl('p', {
-        cls: 'local-fonts-empty',
-        text: `No fonts found in ${this.plugin.settings.folder}. Put font files there, one folder per family.`,
-      });
-      // Rendered before the early return as well: a folder that looks empty is one of the
-      // cases where being able to force a re-read by hand matters most.
-      this.renderRescanButton(section);
-      return section;
-    }
-
-    const sortedEntries = [...families].sort((a, b) => a[0].localeCompare(b[0]));
-    for (const [family, faces] of sortedEntries) {
-      this.renderFamilyCard(section, family, faces, engine);
-    }
-    this.renderButtons(section);
-    return section;
   }
 
-  private renderButtons(parent: HTMLElement): void {
-    this.renderCheckButton(parent);
-    this.renderRescanButton(parent);
+  private renderFamilies(setting: Setting, families: Map<string, FaceRecord[]>): () => void {
+    setting.settingEl.addClass('local-fonts-diagnostics-row');
+    const section = setting.settingEl.createDiv({ cls: 'local-fonts-families' });
+    const engine = this.engine();
+    for (const [family, faces] of [...families].sort(([a], [b]) => a.localeCompare(b))) {
+      this.renderFamilyCard(section, family, faces, engine);
+    }
+    return () => {
+      section.remove();
+      setting.settingEl.removeClass('local-fonts-diagnostics-row');
+    };
   }
 
   /**
@@ -646,26 +530,23 @@ export class LocalFontsSettingTab extends PluginSettingTab {
    * that. Detecting it automatically would mean reading every font on every start, which
    * is the cost the cache exists to avoid, so it lives behind this button instead.
    */
-  private renderRescanButton(parent: HTMLElement): void {
-    const button = parent.createEl('button', { text: 'Rescan' });
-    button.addEventListener('click', () => {
-      if (this.rescanInFlight) {
-        return;
-      }
-      this.rescanInFlight = true;
-      this.plugin
-        .rescan({ force: true })
-        .then(() => {
-          this.rerender();
-        })
-        .catch((error: unknown) => {
-          console.error('[local-fonts] rescan failed', error);
-          this.showRecordedFailure();
-        })
-        .finally(() => {
-          this.rescanInFlight = false;
-        });
-    });
+  private rescan(): void {
+    if (this.rescanInFlight) {
+      return;
+    }
+    this.rescanInFlight = true;
+    this.plugin
+      .rescan({ force: true })
+      .then(() => {
+        this.rerender();
+      })
+      .catch((error: unknown) => {
+        console.error('[local-fonts] rescan failed', error);
+        this.showRecordedFailure();
+      })
+      .finally(() => {
+        this.rescanInFlight = false;
+      });
   }
 
   private renderFamilyCard(
@@ -710,22 +591,18 @@ export class LocalFontsSettingTab extends PluginSettingTab {
     }
   }
 
-  private renderCheckButton(parent: HTMLElement): void {
-    const results = parent.createDiv({ cls: 'local-fonts-check-results' });
-    const button = parent.createEl('button', { text: 'Check' });
-    button.addEventListener('click', () => {
-      if (this.checkInFlight) {
-        return;
-      }
-      this.checkInFlight = true;
-      this.runCheck(results)
-        .catch((error: unknown) => {
-          console.error('[local-fonts] check failed', error);
-        })
-        .finally(() => {
-          this.checkInFlight = false;
-        });
-    });
+  private check(results: HTMLElement): void {
+    if (this.checkInFlight) {
+      return;
+    }
+    this.checkInFlight = true;
+    this.runCheck(results)
+      .catch((error: unknown) => {
+        console.error('[local-fonts] check failed', error);
+      })
+      .finally(() => {
+        this.checkInFlight = false;
+      });
   }
 
   private async runCheck(results: HTMLElement): Promise<void> {

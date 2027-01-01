@@ -15,7 +15,7 @@ const manifest: PluginManifest = {
   name: 'Local Fonts',
   author: 'test',
   version: '0.0.0-test',
-  minAppVersion: '1.0.3',
+  minAppVersion: '1.13.0',
   description: 'Test manifest',
 };
 
@@ -1264,7 +1264,12 @@ describe('LocalFontsPlugin', () => {
       readFixture('probe-sans/probe-sans-400.ttf'),
     );
 
+    const register = vi.spyOn(plugin, 'addSettingTab');
     await plugin.onload();
+    const tab = register.mock.calls[0]?.[0];
+    if (tab === undefined) throw new Error('No settings tab');
+    tab.update();
+    expect(JSON.stringify(tab.settingItems)).not.toContain('Probe Sans');
     expect(plugin.settings.cache).toBeNull();
 
     const workspace = plugin.app.workspace as unknown as { setLayoutReady__: () => void };
@@ -1272,6 +1277,7 @@ describe('LocalFontsPlugin', () => {
 
     await vi.waitFor(() => {
       expect(plugin.settings.cache?.faces).toHaveLength(1);
+      expect(JSON.stringify(tab.settingItems)).toContain('Probe Sans');
     });
   });
 

@@ -353,6 +353,7 @@ describe('visible font diagnostics', () => {
       async function readDiagnostics(): Promise<string> {
         await openRoleSettings();
         try {
+          expect(await resultText('select')).toContain('Probe Sans');
           return await resultText('.local-fonts-diagnostics');
         } finally {
           // A separate settings window can outlive the call to setting.close().
@@ -365,7 +366,6 @@ describe('visible font diagnostics', () => {
       try {
         const missing = await readDiagnostics();
         expect(missing).toContain('No font files were found in .fonts');
-        expect(missing).toContain('Probe Sans');
       } finally {
         await browser.executeObsidian(({ app }) =>
           app.vault.adapter.rename('.fonts-away', '.fonts'),
@@ -373,8 +373,43 @@ describe('visible font diagnostics', () => {
       }
 
       const restored = await readDiagnostics();
-      expect(restored).toContain('Probe Sans');
       expect(restored).not.toContain('No font files were found');
+    });
+  });
+
+  it('opens the native Font details page and loads a sample only on expansion', async () => {
+    await withRoleScenario('font details', async () => {
+      await openRoleSettings();
+      await browser.executeObsidian(({ app }) => {
+        const root = (app as unknown as { setting: { tabContentContainer: HTMLElement } }).setting
+          .tabContentContainer;
+        if (root.querySelector('.local-fonts-family') !== null)
+          throw new Error('Cards rendered on the main page');
+        const link = Array.from(root.querySelectorAll<HTMLElement>('.setting-item')).find(
+          (row) => row.querySelector('.setting-item-name')?.textContent.trim() === 'Font details',
+        );
+        if (link === undefined) throw new Error('Font details is missing');
+        link.click();
+      });
+      await browser.waitUntil(
+        async () => (await resultText('.local-fonts-families')).includes('Probe Sans'),
+        { timeout: 10000, timeoutMsg: 'Missing font cards on the details page' },
+      );
+      expect(await resultText('.local-fonts-sample')).toBe('');
+      await browser.executeObsidian(({ app }) => {
+        const root = (app as unknown as { setting: { tabContentContainer: HTMLElement } }).setting
+          .tabContentContainer;
+        const family = Array.from(
+          root.querySelectorAll<HTMLElement>('.local-fonts-family-name'),
+        ).find((row) => row.textContent.trim() === 'Probe Sans');
+        if (family === undefined) throw new Error('Probe Sans card is missing');
+        family.click();
+      });
+      await browser.waitUntil(
+        async () => (await resultText('.local-fonts-sample')).includes('0123456789'),
+        { timeout: 10000, timeoutMsg: 'Missing preview after expanding Probe Sans' },
+      );
+      expect(await resultText('.local-fonts-family[open] .local-fonts-faces')).toContain('woff2');
     });
   });
 });
